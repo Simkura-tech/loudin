@@ -3,6 +3,9 @@
  * One-shot: register our /api/webhooks/simkura receiver with Simkura's
  * webhook service so device events flow in.
  *
+ * Only needed with SIMKURA_EVENTS=webhook. The default (event feed) polls
+ * Simkura and needs no public URL or registration.
+ *
  * Run from apps/api:
  *   node scripts/register-webhook.js
  *
@@ -10,7 +13,7 @@
  *   node scripts/register-webhook.js --regenerate
  *
  * Configuration (each resolves platform-settings override → env var):
- *   SIMKURA_API_URL              base URL, e.g. https://api.simkura.com
+ *   SIMKURA_API_URL              Simkura instance (default https://loudin.simkura.com)
  *   SIMKURA_API_KEY              bearer token
  *   SIMKURA_WEBHOOK_PUBLIC_URL   the URL Simkura will POST to,
  *                                e.g. https://api.example.com/api/webhooks/simkura
@@ -20,10 +23,10 @@
  * What it does:
  *   1. Looks for an existing Simkura webhook pointing at our URL.
  *   2. If none, creates one (event filters empty → receive every event)
- *      with payload_version 'v2' — the versioned camelCase envelope and
+ *      with payloadVersion 'v2' — the versioned camelCase envelope and
  *      timestamp-bound signature the receiver is built for.
  *      If found and --regenerate, rotates the secret.
- *      An existing webhook still on payload_version 'v1' is flipped to
+ *      An existing webhook still on payloadVersion 'v1' is flipped to
  *      'v2' (safe mid-flight: the receiver accepts both shapes/schemes,
  *      and Simkura signs retries by the shape they were enqueued with).
  *   3. Stores the Simkura webhook id in platform_config(simkura_webhook_id),
@@ -51,12 +54,12 @@ async function setConfig(key, value) {
   );
 }
 
-function printSecret(webhook) {
+function printSecret(webhook, secret) {
   console.log('');
   console.log('────────────────────────────────────────────────────────────');
   console.log(`Webhook id : ${webhook.id}`);
   console.log(`URL        : ${webhook.url}`);
-  console.log(`Secret     : ${webhook.secret}`);
+  console.log(`Secret     : ${secret}`);
   console.log('────────────────────────────────────────────────────────────');
   console.log('The secret has been stored in the platform integration settings');
   console.log('(Integrations → Simkura) — the receiver uses it');
@@ -98,14 +101,14 @@ function printSecret(webhook) {
     // Cutover: flip a pre-v2 registration to the v2 delivery contract.
     // Idempotent, and safe while v1 retries are still in flight — the
     // receiver verifies and parses both shapes.
-    if (existing && existing.payload_version !== 'v2') {
-      console.log(`Webhook #${existing.id} is on payload_version '${existing.payload_version ?? 'v1'}' — switching to 'v2'…`);
-      await client.updateWebhook(existing.id, { payload_version: 'v2' });
+    if (existing && existing.payloadVersion !== 'v2') {
+      console.log(`Webhook #${existing.id} is on payloadVersion '${existing.payloadVersion ?? 'v1'}' — switching to 'v2'…`);
+      await client.updateWebhook(existing.id, { payloadVersion: 'v2' });
       console.log('Switched to the v2 envelope + timestamp-bound signature.');
     }
 
     if (existing && !regenerate) {
-      console.log(`Already registered as webhook #${existing.id} (active=${existing.is_active}).`);
+      console.log(`Already registered as webhook #${existing.id} (active=${existing.active}).`);
       await setConfig('simkura_webhook_id', String(existing.id));
       console.log('Stored simkura_webhook_id in platform_config.');
       console.log('');
@@ -115,32 +118,36 @@ function printSecret(webhook) {
       return;
     }
 
-    let webhook;
+    // Both calls resolve to { webhook, secret }. A rotate may answer with the
+    // secret alone, so fall back to the webhook we already looked up.
+    let result;
     if (existing && regenerate) {
       console.log(`Rotating secret on webhook #${existing.id}…`);
-      webhook = await client.regenerateWebhookSecret(existing.id);
+      result = await client.regenerateWebhookSecret(existing.id);
     } else {
       console.log('Creating new webhook…');
-      webhook = await client.createWebhook({
+      result = await client.createWebhook({
         name: 'Loudin receiver',
         url: PUBLIC_URL,
-        payload_version: 'v2',    // versioned envelope + timestamp-bound signature
-        event_types: [],          // empty = subscribe to all
-        event_categories: [],
-        device_ids: [],
-        is_active: true,
-        retry_on_failure: true,
-        max_retries: 3,
-        timeout_ms: 10000,
+        payloadVersion: 'v2',     // versioned envelope + timestamp-bound signature
+        eventTypes: [],           // empty = subscribe to all
+        eventCategories: [],
+        deviceIds: [],
+        active: true,
+        retryOnFailure: true,
+        maxRetries: 3,
+        timeoutMs: 10000,
         description: 'Loudin device event receiver',
       });
     }
+    const webhook = result?.webhook ?? existing ?? null;
+    const secret  = result?.secret ?? null;
 
     if (!webhook?.id) {
-      console.error('Simkura did not return a webhook id. Raw response:', webhook);
+      console.error('Simkura did not return a webhook id. Raw response:', result);
       process.exit(1);
     }
-    if (!webhook.secret) {
+    if (!secret) {
       console.error('Simkura did not return a secret. Cannot continue — verify with Simkura support.');
       process.exit(1);
     }
@@ -150,8 +157,8 @@ function printSecret(webhook) {
 
     // Persist the signing secret where the receiver resolves it (platform
     // integration settings) so verification works from this moment.
-    await settings.set('simkura', { webhook_secret: webhook.secret });
-    printSecret(webhook);
+    await settings.set('simkura', { webhook_secret: secret });
+    printSecret(webhook, secret);
   } finally {
     await pool.end();
   }

@@ -331,7 +331,8 @@ async function emitBatteryTransition(type, hwId, companyId, batteryPct) {
  *                                the push's 202) confirms the matching
  *                                credential/shift rows as delivered
  *                                (services/access/commandAck)
- *   command.failed             → no device mutation; data.commandRef un-submits
+ *   command.acked              → liveness bump; same row confirmation as .sent
+ *   command.failed / .expired  → no device mutation; data.commandRef un-submits
  *                                the matching rows so the next push re-sends
  *   health.battery_low/dead/
  *     recovered                → battery_health ('low'/'dead'/'ok') + batteryPct
@@ -435,9 +436,18 @@ async function applyEventToDeviceState(payload, companyId = null) {
       await bumpLiveness(hwId);
       if (data.commandRef) await commandAck.markSent(data.commandRef);
       return;
+    case 'command.acked':
+      // The device confirmed it applied the command — the strongest signal.
+      // Stamps the same rows command.sent does (idempotent: synced_at only
+      // moves once).
+      await bumpLiveness(hwId);
+      if (data.commandRef) await commandAck.markSent(data.commandRef);
+      return;
     case 'command.failed':
-      // The queue gave up (device unreachable, retries exhausted): the record
-      // never reached the lock. Roll the rows back to "pending add".
+    case 'command.expired':
+      // The queue gave up (device unreachable, retries exhausted) or the
+      // command passed its expiresIn deadline undelivered: the record never
+      // reached the lock. Roll the rows back to "pending add".
       if (data.commandRef) await commandAck.markFailed(data.commandRef);
       return;
     case 'device.reconnect':

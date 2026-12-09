@@ -17,6 +17,24 @@ const { upstreamErrorMessage } = require('../../hardware/simkura');
 const { profileFromResource, bindValue } = require('../../hardware/simkura/hardwareProfile');
 const boardCatalog = require('../../hardware/simkura/boardCatalog');
 const events = require('../../integrations/events');
+const simkuraKeys = require('../../services/tenancy/simkuraKeys');
+
+/**
+ * The caller's own Simkura client (its key, or the platform fallback).
+ * Answers 409 and returns null when the platform requires a key per company
+ * and this one has none.
+ */
+async function callerClient(res, companyId) {
+  try {
+    return await simkuraKeys.clientFor(companyId);
+  } catch (err) {
+    if (err.code === 'COMPANY_KEY_REQUIRED') {
+      res.status(409).json({ error: 'Conflict', message: err.message });
+      return null;
+    }
+    throw err;
+  }
+}
 
 const ALLOWED_STATUSES = ['online', 'offline', 'error', 'maintenance'];
 const MAX_LIMIT = 200;
@@ -453,7 +471,10 @@ async function searchUnclaimed(req, res, next) {
     }
     const suffix = rawSuffix.slice(-6).toLowerCase();
 
-    const simkura = require('../../hardware/simkura').client;
+    // Searches with the caller's own key: it lists the devices Simkura holds
+    // for this company, never anyone else's.
+    const simkura = await callerClient(res, req.user.company_id);
+    if (!simkura) return;
     if (!simkura.isAvailable()) {
       return res.status(503).json({
         error: 'Service Unavailable',
@@ -530,7 +551,8 @@ async function claimDevice(req, res, next) {
       [companyId]
     );
 
-    const simkura = require('../../hardware/simkura').client;
+    const simkura = await callerClient(res, companyId);
+    if (!simkura) return;
     if (!simkura.isAvailable()) {
       return res.status(503).json({
         error: 'Service Unavailable',
@@ -539,11 +561,28 @@ async function claimDevice(req, res, next) {
     }
 
     // Confirm the device exists in Simkura and pull metadata for our row.
+    // The caller's key reaches only its own account's devices, so a device
+    // not yet in that account answers 403/404: claim it into the account
+    // (POST /v2/devices/:id/claim) and read it again. Another account
+    // already holding it is a 409.
     let simkuraDevice;
     try {
-      simkuraDevice = await simkura.getDevice(hwId);
+      try {
+        simkuraDevice = await simkura.getDevice(hwId);
+      } catch (err) {
+        const st = err.response?.status;
+        if (st !== 403 && st !== 404) throw err;
+        await simkura.claimDevice(hwId);
+        simkuraDevice = await simkura.getDevice(hwId);
+      }
     } catch (err) {
-      if (err.response?.status === 404) {
+      if (err.response?.status === 409) {
+        return res.status(409).json({
+          error: 'Conflict',
+          message: 'That device is already registered to another account.',
+        });
+      }
+      if (err.response?.status === 404 || err.response?.status === 403) {
         return res.status(404).json({
           error: 'Not Found',
           message: 'Device not found in Simkura — cannot be claimed',

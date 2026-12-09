@@ -6,17 +6,19 @@
  * stamps synced_at when that command actually reaches the device, from two
  * sources:
  *
- *   1. Webhooks — command.sent / command.failed carry data.commandRef
- *      (`cmd_…`, the same id the 202 returned). routes/webhooks.js calls
- *      markSent / markFailed. This is the primary, near-real-time path.
+ *   1. Webhooks — command.sent / command.acked / command.failed /
+ *      command.expired carry data.commandRef (`cmd_…`, the same id the 202
+ *      returned). routes/webhooks.js calls markSent / markFailed. This is
+ *      the primary, near-real-time path.
  *   2. Poll fallback — stateSyncWorker calls reconcile() for devices that
  *      still have rows awaiting confirmation, reading the command records
  *      via GET /api/v2/devices/:id/commands[/:id]. Covers deployments with
  *      no registered webhook (sandbox, dev) and any missed delivery.
  *
- * "Sent" in v2 means delivered to the device's command topic — the
- * strongest confirmation the API offers today (an 'acknowledged' status is
- * planned upstream; when it lands, SENT_STATUSES is the one place to widen).
+ * "Sent" means published to the device's command topic; "acked" means the
+ * device confirmed it applied the command. Either stamps synced_at (an
+ * instance that predates 'acked' only ever reports 'sent'; on one that has
+ * it, a record moves sent → acked, so the poll fallback must accept both).
  *
  * Only credential and shift ADDS are tracked per row. Removals are hard-
  * deleted as soon as the remove is accepted (a remove that later fails
@@ -30,9 +32,9 @@ const { query } = require('../../database/db');
 
 const TABLES = ['device_credentials', 'device_shifts', 'device_holidays'];
 
-// Per the v2 CommandStatus enum: queued | sending | sent | failed |
+// Per the v2 CommandStatus enum: queued | sending | sent | acked | failed |
 // cancelled | expired. queued/sending are still in flight — leave alone.
-const SENT_STATUSES   = new Set(['sent']);
+const SENT_STATUSES   = new Set(['sent', 'acked']);
 const FAILED_STATUSES = new Set(['failed', 'cancelled', 'expired']);
 
 // Individual record lookups per reconcile() call, for pending ids that

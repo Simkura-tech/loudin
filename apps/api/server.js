@@ -177,10 +177,11 @@ app.use((err, req, res, _next) => {
 
 // ── Lazy-loaded integrations ──────────────────────────────────────────────
 
-let socketManager, simkuraDiscoveryWorker, simkuraStateSyncWorker;
+let socketManager, simkuraDiscoveryWorker, simkuraStateSyncWorker, simkuraEventFeedWorker;
 try {
   simkuraDiscoveryWorker  = require('./hardware/simkura/deviceDiscoveryWorker');
   simkuraStateSyncWorker  = require('./hardware/simkura/stateSyncWorker');
+  simkuraEventFeedWorker  = require('./hardware/simkura/eventFeedWorker');
   socketManager = require('./services/websocket/socketManager');
 } catch (err) {
   console.error('Warning: failed to load some services:', err.message);
@@ -221,6 +222,12 @@ if (require.main === module) {
     // at construction, which happens before the DB read completes.
     require('./services/platform/integrationSettings').init()
       .then(() => require('./hardware/simkura').client.reconfigure())
+      // Device events: pull them from Simkura's event feed by default (no
+      // public URL needed). The mode is an Integrations-tab setting
+      // (SIMKURA_EVENTS env fallback); 'webhook' relies on the inbound
+      // receiver instead (scripts/register-webhook.js). Decided here, after
+      // the DB overrides are loaded, so a saved mode wins on boot.
+      .then(() => { if (simkuraEventFeedWorker) simkuraEventFeedWorker.applyMode(); })
       .catch((err) => console.error('[boot] integration settings load failed (env fallback in effect):', err.message));
 
     if (simkuraDiscoveryWorker) simkuraDiscoveryWorker.start();

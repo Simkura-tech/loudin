@@ -58,7 +58,7 @@ services:
       # Simkura's PUBLIC sandbox key (docs.simkura.com/authentication):
       # read-only, three fixture devices — device features work out of the
       # box. Replace with your sk_live_… key for real hardware.
-      SIMKURA_API_URL: https://api.simkura.com
+      SIMKURA_API_URL: https://loudin.simkura.com
       SIMKURA_API_KEY: sk_demo_simkura_sandbox
       # Other optional integrations (Resend email, Twilio SMS, Google OAuth)
       # are unset on purpose — the app runs without them.

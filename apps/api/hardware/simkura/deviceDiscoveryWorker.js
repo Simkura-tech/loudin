@@ -25,7 +25,8 @@
 const { client: simkuraClient } = require('./');
 const { bindValue } = require('./hardwareProfile');
 const boardCatalog = require('./boardCatalog');
-const { query } = require('../../database/db');
+const db = require('../../database/db');
+const query = (...args) => db.query(...args);
 
 // Hardware-profile columns the list spine carries (migration 085). The full
 // resource adds card_formats / power_type / connectivity_transport, which
@@ -77,12 +78,16 @@ function rowFromSimkura(s) {
 }
 
 /**
- * Insert one Simkura device as unclaimed. Returns 'inserted' if a new
- * row was created, 'skipped' if a row already existed for that hardware
- * id (claimed or otherwise — we don't touch existing rows; the state-sync
- * worker keeps their profile current).
+ * Insert one Simkura device. Returns 'inserted' if a new row was created,
+ * 'skipped' if a row already existed for that hardware id (we don't touch
+ * existing rows; the state-sync worker keeps their profile current).
+ *
+ * `companyId` is set when the device came from a company's own key: that key
+ * reaches only the company's devices, so ownership is certain and the row is
+ * created already claimed (or an existing unclaimed row is adopted).
+ * Without it (platform key) the row is unclaimed.
  */
-async function upsertUnclaimed(row) {
+async function upsertUnclaimed(row, companyId = null) {
   const cols = ['device_id', 'device_type', 'firmware_version', 'device_name',
                 'status', 'door_state', 'power_mode', 'last_seen', ...PROFILE_COLUMNS];
   const r = await query(
@@ -92,6 +97,13 @@ async function upsertUnclaimed(row) {
      RETURNING id`,
     cols.map((col) => bindValue(col, row[col]))
   );
+  if (companyId != null) {
+    await query(
+      `UPDATE devices SET company_id = $2, updated_at = NOW()
+        WHERE device_id = $1 AND company_id IS NULL AND deleted_at IS NULL`,
+      [row.device_id, companyId]
+    );
+  }
   return r.rowCount > 0 ? 'inserted' : 'skipped';
 }
 
@@ -104,43 +116,62 @@ async function tick() {
   if (running) return { fetched: 0, inserted: 0, skipped: 0, busy: true };
   running = true;
   try {
-    if (!simkuraClient.isAvailable()) {
+    const sources = await require('../../services/tenancy/simkuraKeys').listSources();
+    if (sources.length === 0) {
       return { fetched: 0, inserted: 0, skipped: 0, skipped_reason: 'not_configured' };
     }
 
     // Board catalog first: it is what a device row falls back to for
-    // feature gating, so it should exist before the device does. A catalog
+    // feature gating, so it should exist before the device does. It is
+    // public hardware data, so any one source's client will do. A catalog
     // failure is logged but never blocks device discovery.
     let boards = 0;
     try {
-      boards = await boardCatalog.refreshFromSimkura(simkuraClient);
+      boards = await boardCatalog.refreshFromSimkura(sources[0].client);
     } catch (err) {
       console.error('[simkura-discovery] board catalog refresh failed:', err.message);
     }
 
-    const { devices } = await simkuraClient.getDevices();
-    const list = Array.isArray(devices) ? devices : [];
-
+    // One pass per key: a company's key lists that company's devices.
+    let fetched = 0;
     let inserted = 0;
     let skipped  = 0;
-    for (const s of list) {
-      const row = rowFromSimkura(s);
-      if (!row) { skipped += 1; continue; }
+    let failedSources = 0;
+    let lastErr = null;
+    for (const src of sources) {
+      let list;
       try {
-        const verdict = await upsertUnclaimed(row);
-        if (verdict === 'inserted') inserted += 1;
-        else                        skipped  += 1;
+        const r = await src.client.getDevices();
+        list = Array.isArray(r?.devices) ? r.devices : [];
       } catch (err) {
-        console.error('[simkura-discovery] insert failed for', row.device_id, '—', err.message);
-        skipped += 1;
+        failedSources += 1;
+        lastErr = err;
+        console.error(`[simkura-discovery] ${src.id} failed:`, err.message);
+        continue;
+      }
+      fetched += list.length;
+      for (const s of list) {
+        const row = rowFromSimkura(s);
+        if (!row) { skipped += 1; continue; }
+        try {
+          const verdict = await upsertUnclaimed(row, src.companyId);
+          if (verdict === 'inserted') inserted += 1;
+          else                        skipped  += 1;
+        } catch (err) {
+          console.error('[simkura-discovery] insert failed for', row.device_id, '—', err.message);
+          skipped += 1;
+        }
       }
     }
+    // Every source failing is a failed cycle (so it's logged and surfaced);
+    // a partial failure was already logged per source.
+    if (failedSources === sources.length && lastErr) throw lastErr;
 
     lastLoggedError = null;
     if (inserted > 0 || process.env.NODE_ENV !== 'production') {
-      console.log(`[simkura-discovery] ${list.length} from Simkura · ${inserted} new · ${skipped} already known · ${boards} board(s) in catalog`);
+      console.log(`[simkura-discovery] ${fetched} from Simkura (${sources.length} key${sources.length === 1 ? '' : 's'}) · ${inserted} new · ${skipped} already known · ${boards} board(s) in catalog`);
     }
-    return { fetched: list.length, inserted, skipped, boards };
+    return { fetched, inserted, skipped, boards, sources: sources.length, failed_sources: failedSources };
   } catch (err) {
     const msg = err.message || String(err);
     if (msg !== lastLoggedError) {

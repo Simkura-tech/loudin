@@ -73,6 +73,9 @@ export function SettingsLayout() {
         <Tab to="/app/settings/workspace">Workspace</Tab>
         <Tab to="/app/settings/profile">Profile</Tab>
         <Tab to="/app/settings/security">Security</Tab>
+        {user?.company_type === 'end_user' && user.user_type_id === 1 && (
+          <Tab to="/app/settings/device-access">Device access</Tab>
+        )}
         {user && extensions.settingsTabs
           .filter((tab) => !tab.visible || tab.visible(user))
           .map((tab) => (

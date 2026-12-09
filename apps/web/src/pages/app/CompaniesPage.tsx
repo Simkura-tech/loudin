@@ -166,6 +166,17 @@ const Table = styled.table`
   }
 `;
 
+const KeyPill = styled.span<{ $set: boolean }>`
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: ${({ $set }) => ($set ? '#dcfce7' : '#fef3c7')};
+  color:      ${({ $set }) => ($set ? '#166534' : '#92400e')};
+`;
+
 const TypePill = styled.span<{ $type: CompanyType }>`
   display: inline-block;
   padding: 2px 8px;
@@ -276,7 +287,8 @@ export function CompaniesPage({ embedded = false }: { embedded?: boolean } = {})
     try {
       const r = await companiesApi.list({
         search: search.trim() || undefined,
-        type:   typeFilter   || undefined,
+        // Accounts view: end users and installers only (not the platform's own company).
+        type:   typeFilter   || (embedded ? 'end_user,installer' : undefined),
         status: statusFilter || undefined,
       });
       setCompanies(r.companies);
@@ -285,7 +297,7 @@ export function CompaniesPage({ embedded = false }: { embedded?: boolean } = {})
       setError(err instanceof Error ? err.message : 'Failed to load companies');
       setCompanies([]);
     }
-  }, [search, typeFilter, statusFilter]);
+  }, [search, typeFilter, statusFilter, embedded]);
 
   useEffect(() => {
     const t = setTimeout(fetch, search ? 250 : 0);
@@ -322,7 +334,7 @@ export function CompaniesPage({ embedded = false }: { embedded?: boolean } = {})
           onChange={(e) => setTypeFilter(e.target.value as CompanyType | '')}
         >
           <option value="">All types</option>
-          {TYPE_OPTIONS.map((t) => (
+          {TYPE_OPTIONS.filter((t) => !embedded || t.value !== 'platform').map((t) => (
             <option key={t.value} value={t.value}>{t.label}</option>
           ))}
         </FilterSelect>
@@ -336,7 +348,7 @@ export function CompaniesPage({ embedded = false }: { embedded?: boolean } = {})
           ))}
         </FilterSelect>
         <NewButton type="button" onClick={() => setNewOpen(true)}>
-          <IconPlus size={16} /> New company
+          <IconPlus size={16} /> {embedded ? 'New account' : 'New company'}
         </NewButton>
       </Toolbar>
 
@@ -353,8 +365,8 @@ export function CompaniesPage({ embedded = false }: { embedded?: boolean } = {})
         ) : companies.length === 0 ? (
           <Empty>
             <span className="crest"><IconBuilding size={22} strokeWidth={1.5} /></span>
-            <h3>No companies match</h3>
-            <p>Adjust the filters or search to find tenants.</p>
+            <h3>{embedded ? 'No accounts match' : 'No companies match'}</h3>
+            <p>Adjust the filters or search to find {embedded ? 'accounts' : 'tenants'}.</p>
           </Empty>
         ) : (
           <Table>
@@ -362,7 +374,7 @@ export function CompaniesPage({ embedded = false }: { embedded?: boolean } = {})
               <tr>
                 <th>Name</th>
                 <th>Type</th>
-                <th>Parent</th>
+                <th>Simkura key</th>
                 <th>Status</th>
                 <th style={{ textAlign: 'right' }}>Users</th>
                 <th style={{ textAlign: 'right' }}>Devices</th>
@@ -385,7 +397,13 @@ export function CompaniesPage({ embedded = false }: { embedded?: boolean } = {})
                       {typeLabel(c.company_type)}
                     </TypePill>
                   </td>
-                  <td>{c.parent_company_name || <span style={{ opacity: 0.4 }}>—</span>}</td>
+                  <td>
+                    {c.company_type !== 'end_user'
+                      ? <span style={{ opacity: 0.4 }} title="Only end users hold a key">—</span>
+                      : c.simkura_key_last4
+                        ? <KeyPill $set title="This account has its own Simkura key">…{c.simkura_key_last4}</KeyPill>
+                        : <KeyPill $set={false} title="No key of its own — uses the platform key">Not set</KeyPill>}
+                  </td>
                   <td><StatusPill $status={c.status}>{c.status}</StatusPill></td>
                   <td style={{ textAlign: 'right' }}><span className="num">{c.user_count}</span></td>
                   <td style={{ textAlign: 'right' }}><span className="num">{c.device_count}</span></td>

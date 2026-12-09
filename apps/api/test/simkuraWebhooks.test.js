@@ -353,6 +353,31 @@ describe('Simkura webhooks — receiver', () => {
     }
   });
 
+  test('command.acked confirms the row like command.sent; command.expired rolls it back', async () => {
+    const j = await pushedJunction();
+    try {
+      const ref = `cmd_test_acked_${Date.now()}`;
+      await stampSubmitted(j.id, ref);
+
+      // Device confirmed it applied the command → delivered.
+      await insertEvent({ event_type: 'command.acked', event_id: eid(), device_id: hwId,
+        data: { commandRef: ref, operation: 'credentials.add' } });
+      assert.ok((await junctionRow(j.id)).synced_at, 'command.acked stamps synced_at');
+
+      // A command that passed its expiresIn deadline never reached the lock.
+      const ref2 = `${ref}_expired`;
+      await stampSubmitted(j.id, ref2);
+      await insertEvent({ event_type: 'command.expired', event_id: eid(), device_id: hwId,
+        data: { commandRef: ref2, operation: 'credentials.add', expiresAt: new Date().toISOString() } });
+      const expired = await junctionRow(j.id);
+      assert.equal(expired.submitted_at, null);
+      assert.equal(expired.synced_at, null);
+      assert.equal(expired.simkura_command_id, null);
+    } finally {
+      await restore(j);
+    }
+  });
+
   test('reconcile resolves outstanding command ids against the v2 command records', async () => {
     const { reconcile } = require('../services/access/commandAck');
     const j = await pushedJunction();

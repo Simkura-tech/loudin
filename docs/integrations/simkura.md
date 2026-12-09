@@ -5,15 +5,18 @@ traffic flows through Simkura's cloud REST API — Loudin never speaks MQTT or
 connects to a device directly. Three channels:
 
 1. **Outbound REST** — commands and reads against the Simkura API
-2. **Inbound webhooks** — device events pushed to Loudin, signature-verified
+2. **Device events** — pulled from Simkura's **event feed** (default) or pushed
+   to Loudin by **webhook**; same events, same pipeline (see
+   [Device events](#device-events-feed-or-webhook))
 3. **Polling workers** — device discovery and state sync, inline in the API process
 
 Integration code lives in [`apps/api/hardware/simkura/`](../../apps/api/hardware/simkura/).
 
-> **Status note:** Loudin speaks Simkura **v2** (resource-style — see
-> [docs.simkura.com](https://docs.simkura.com)) for reads AND commands.
-> Only webhook management remains on v1 paths (`/v2/webhooks` is not
-> drafted yet upstream).
+> **Where Loudin connects:** every deployment is an **installer account on the
+> Loudin community instance** (`https://loudin.simkura.com`, the default for
+> `SIMKURA_API_URL`), so a fork only supplies an API key. Loudin speaks the
+> Simkura **v2** API — device-addressed commands (`/api/v2/devices/:id/unlock`,
+> no door in the path) — see [docs.simkura.com](https://docs.simkura.com).
 
 ---
 
@@ -21,13 +24,16 @@ Integration code lives in [`apps/api/hardware/simkura/`](../../apps/api/hardware
 
 | Variable | Purpose |
 |---|---|
-| `SIMKURA_API_URL` | Base URL of the Simkura API |
-| `SIMKURA_API_KEY` | Static API key, sent as `Authorization: Bearer …` on every call. Defaults to Simkura's **public sandbox key** (`sk_demo_simkura_sandbox` — read-only, three fixture devices, [documented here](https://docs.simkura.com/authentication/)); use your `sk_live_…` key for real hardware |
-| `SIMKURA_WEBHOOK_SECRET` | HMAC secret for verifying inbound webhooks (from webhook registration) |
+| `SIMKURA_API_URL` | Simkura **instance** host — default `https://loudin.simkura.com`. Host only; the client appends `/api/v2` and tolerates a pasted trailing `/api` |
+| `SIMKURA_API_KEY` | Platform API key, sent as `Authorization: Bearer …` on every call. Defaults to Simkura's **public sandbox key** (`sk_demo_simkura_sandbox` — read-only, three fixture devices, [documented here](https://docs.simkura.com/authentication/)); use your `sk_live_…` key for real hardware |
+| `SIMKURA_EVENTS` | `feed` (default) or `webhook` — how device events arrive. Also a dropdown on the Integrations tab |
+| `SIMKURA_WEBHOOK_SECRET` | Webhook mode only: HMAC secret for verifying inbound webhooks |
+| `SIMKURA_REQUIRE_COMPANY_KEYS` | `true` → refuse door commands for a customer with no key of their own, instead of using the platform key |
+| `KEY_ENCRYPTION_SECRET` | Encrypts customers' stored Simkura keys; falls back to `JWT_SECRET`. Set it explicitly in production |
 | `SIMKURA_API_TIMEOUT` | Per-request timeout, ms (default 10000) |
 | `SIMKURA_RETRY_MAX_ATTEMPTS` / `_BASE_DELAY_MS` / `_MAX_DELAY_MS` / `_JITTER_MS` | Retry tuning (defaults 3 / 1000 / 8000 / 500) |
 
-URL and key can also be set at runtime from the platform-admin
+URL, key and event mode can also be set at runtime from the platform-admin
 **Integrations** tab; a value saved there (stored in
 `platform_config`) wins over the env var, and clearing it reverts to env.
 Timeout and retry knobs are env-only.
@@ -42,6 +48,37 @@ credentials and reports `connected` / `not_configured` / an upstream status.
 (exponential backoff with jitter). 4xx responses fail immediately — a bad
 API key surfaces as an instant 401, not a hung request.
 
+## Per-customer API keys
+
+Each end-user company can save **its own** Simkura API key under
+**Settings → Device access** (`GET/PUT/DELETE /api/workspace/simkura-key`,
+admin-only; an installer working in a customer's service session may manage it
+for them). Door commands for that company's devices — unlock, set-state,
+configure, push, clear and the queue view — are sent with it instead of the
+platform key, so a customer's access is revocable on its own and one leaked
+key never reaches another customer's doors.
+
+- The key is **verified against Simkura before it is saved**, stored
+  **encrypted** (AES-256-GCM, key derived from `KEY_ENCRYPTION_SECRET`), shown
+  only as its last four characters, and never returned by any endpoint.
+  Replacing a key revokes the old one (soft revoke, `company_simkura_keys`,
+  migration 095); saves and revokes are audit-logged.
+- A company with no key uses the platform key. Set
+  `SIMKURA_REQUIRE_COMPANY_KEYS=true` to refuse (HTTP 409) instead.
+- **Background workers follow the keys.** A Simkura key reaches only its own
+  end user's devices, so the fleet is the union of every key's view: discovery
+  and state sync read each company's devices with that company's key (devices
+  a key lists are adopted into that company), and the event feed runs **one
+  long-poll per key** with its own cursor (`simkura_event_cursor:<companyId>`).
+  Keys added, replaced or revoked are picked up within a minute. The platform
+  key is only a fallback source (sandbox / single-tenant) and is dropped when
+  `SIMKURA_REQUIRE_COMPANY_KEYS=true`.
+- **Claiming a device** uses the claiming company's key: if its account does
+  not hold the device yet, Loudin claims it into that account
+  (`POST /v2/devices/:id/claim`); one held by another account answers 409.
+- **Platform admins** assign a key per end user from **Accounts → the account**
+  (`/api/companies/:id/simkura-key`); the Accounts list shows who has one.
+
 ## Device identity
 
 The canonical identifier everywhere is Simkura's **`device.id`** — an opaque
@@ -51,16 +88,20 @@ paths below.
 
 ## Outbound REST calls
 
-Reads and commands use v2; webhook management stays on v1:
+All calls are v2. Commands are addressed to the device — there is no door in
+the path; `?door=N` is added only for door-scoped commands on a door other than
+1 (credentials, shifts and holidays are stored once per device):
 
 | Method & path | Used for |
 |---|---|
 | `GET /api/v2/boards` | Public hardware catalog — every board generation with its `capabilities` / `features` / `supported` tiers. Mirrored into `device_boards` by the discovery worker (see below) |
 | `GET /api/v2/devices?limit&page` | Fleet list (paginated ×100 internally) — each item is the device "spine" (`meta`, `device`, `capabilities`, `features`, `supported`); also the reachability probe |
 | `GET /api/v2/devices/:id` | Full device resource **with state embedded** (v2 has no separate `/state` endpoint): the spine plus effective `cardFormats`, per-door lock state and counts, power/battery, connectivity, firmware |
-| `POST/PUT/PATCH/DELETE /api/v2/devices/:id/doors/1/…` and `/api/v2/devices/:id/{config,reboot}` | The v2 resource-style commands (unlock, lock-state, door/device config, credentials, shifts, holidays, schedule) — all **asynchronous**: 202 returns a queued-command record (`cmd_…`), delivery happens on the device's next wake |
-| `GET /api/v2/devices/:id/commands` | Command records — without a status filter this is the active queue (queued + sending) |
-| `GET/POST/PUT/DELETE /api/v1/webhooks…` | Webhook registration management, plus `/test`, `/regenerate-secret`, `/deliveries` (`/v2/webhooks` is not drafted yet) |
+| `POST /devices/:id/unlock`, `PUT …/lock-state`, `PATCH …/lock-config`, `PATCH …/config`, `POST …/reboot` | Lock control and configuration. `lock-config` is the per-door latch/reader record; `config` is device-level (battery chemistry) |
+| `POST/DELETE …/credentials[/:id]`, `POST/DELETE …/shifts`, `POST/DELETE …/holidays`, `PUT/DELETE …/schedule` | Access data (passthrough mode). Clears take `?confirm=all`. All **asynchronous**: 202 returns a queued-command record (`cmd_…`), delivery happens on the device's next wake |
+| `GET /api/v2/devices/:id/commands[/:commandId]` | Command records — without a status filter this is the active queue (queued + sending). Statuses: `queued → sending → sent → acked`, or `failed` / `cancelled` / `expired` |
+| `GET /api/v2/events` | The event feed (pull) — see below |
+| `GET/POST/PUT/DELETE /api/v2/webhooks…` | Webhook registration (webhook mode only), plus `/test`, `/rotate-secret`, `/deliveries`. camelCase fields; the signing secret is returned once, top-level |
 
 Commands are queued by Simkura and delivered when the device wakes — a
 sleeping lock holds its queue until its next check-in. Queue semantics:
@@ -69,28 +110,65 @@ newest pending instance per device; data records (credentials, shifts,
 holidays, schedule) always stack — which is why Loudin pre-flights pushes
 (below) rather than blindly re-queueing.
 
-## Inbound webhooks
+## Device events: feed or webhook
+
+A door reports everything it does — card swipes, lock changes, battery alarms,
+going offline — to Simkura as **events**. Loudin receives them one of two ways.
+Both carry the same v2 envelope and go through the same pipeline
+(`routes/webhooks.js` → `normalizeEvent` → `insertEvent`), and they de-duplicate
+against each other on the event id, so switching modes never loses or doubles
+an event. Choose with `SIMKURA_EVENTS` or the **Device events** dropdown on the
+Integrations tab (takes effect immediately); that page also shows live feed
+health.
+
+| | **Event feed** (default) | **Webhook** |
+|---|---|---|
+| Direction | Loudin calls Simkura | Simkura calls Loudin |
+| Needs | An API key, nothing else | A public HTTPS URL, a signing secret, one-time registration |
+| Latency | Seconds (20s long-poll) | Immediate |
+| Downtime | Catches up from its cursor (Simkura keeps events 14 days) | Simkura retries, then disables the webhook after 10 consecutive failures |
+| Best for | Forks, installers, development, small deployments | Production with a public endpoint |
+
+### Event feed (default)
+
+`hardware/simkura/eventFeedWorker.js` long-polls `GET /api/v2/events` and
+persists its cursor in `platform_config` (`simkura_event_cursor`) **after** each
+page is processed (at-least-once; ingest is idempotent). A fresh install starts
+from "now" and does not replay history. A cursor older than the retention
+window answers `410 cursor_expired`; the worker resumes from the
+`oldestCursor` it carries. A single failing insert is logged and skipped so it
+can't wedge the cursor. It runs inline in the API process (one instance per
+API key). Tuning: `SIMKURA_EVENT_FEED_WAIT_MS` (default 20000, max 25000),
+`_LIMIT` (100), `_IDLE_MS` (5000).
+
+### Webhook
 
 Simkura POSTs device events to **`POST /api/webhooks/simkura`**.
 
-- **Envelope**: Loudin registers with `payload_version: "v2"` — deliveries
+- **Envelope**: Loudin registers with `payloadVersion: "v2"` — deliveries
   arrive as the versioned camelCase envelope (`apiVersion`, `id: evt_…`,
   `type`, `deviceId`, `door`, `severity`, `data`). The legacy v1 envelope is
-  still parsed (normalized onto the same internal shape), so retries
-  enqueued before the flip — or a deployment that hasn't flipped — keep
-  working. Top-level `door` is stored in the event's metadata.
+  still parsed (normalized onto the same internal shape), so retries enqueued
+  before a flip keep working. Top-level `door` is stored in the event's
+  metadata.
 - **Verification**: `X-Webhook-Signature` is the v2 timestamp-bound scheme —
-  `t=<unix>,v2=<hex HMAC-SHA256 of "<t>.<raw body>">` keyed with
-  `SIMKURA_WEBHOOK_SECRET`; deliveries older than
-  `SIMKURA_WEBHOOK_TOLERANCE_S` (default 300) are rejected, so a captured
-  request can't be replayed. The legacy body-only hex signature is also
-  accepted (v1-shaped retries are signed that way). Invalid or missing
-  signature → `401`. This is the only gate — the route has no session auth.
-- **Response contract**: Loudin ACKs `200 {"received": true}` immediately
-  and processes the event asynchronously (Simkura expects a 2xx within 10s).
+  `t=<unix>,v2=<hex HMAC-SHA256 of "<t>.<raw body>">` keyed with the signing
+  secret; deliveries older than `SIMKURA_WEBHOOK_TOLERANCE_S` (default 300) are
+  rejected, so a captured request can't be replayed. The legacy body-only hex
+  signature is also accepted. Invalid or missing signature → `401`. This is the
+  only gate — the route has no session auth.
+- **Response contract**: Loudin ACKs `200 {"received": true}` immediately and
+  processes the event asynchronously (Simkura expects a 2xx within 10s).
 - **Idempotency**: events are inserted with
-  `ON CONFLICT (simkura_event_id) DO NOTHING`, so Simkura's delivery retries
-  never duplicate rows.
+  `ON CONFLICT (simkura_event_id) DO NOTHING`, so retries never duplicate rows.
+- **Registering the receiver**: `node apps/api/scripts/register-webhook.js`
+  (idempotent; needs the webhook public URL — set it on the Integrations tab or
+  as `SIMKURA_WEBHOOK_PUBLIC_URL`; `--regenerate` rotates the secret). It
+  stores the signing secret in the platform integration settings, where the
+  receiver resolves it per request; `SIMKURA_WEBHOOK_SECRET` remains the env
+  fallback.
+
+### What happens to an event
 
 Every event is stored in `device_events`, routed to the owning company by
 the device's hardware id. For access events, the presented PIN or
@@ -105,7 +183,8 @@ activity feed can show *who* opened the door.
 | `device.online` / `device.offline` | Platform-derived reachability edges → `status` (offline deliberately does **not** touch `last_seen`, so the offline-alert sweep still measures true staleness) |
 | `health.battery_low` / `battery_dead` / `battery_recovered` | Updates `battery_health` (+ `battery_percent` when carried); dead/recovered also relay to Loudin's [outbound webhooks](./webhooks.md) as `device.battery_dead` / `device.battery_recovered` |
 | `command.sent` | Liveness bump; when `data.commandRef` matches a pushed credential/shift row, stamps its `synced_at` — the command reached the device (see [sync trail](#pushing-credentials--schedules)) |
-| `command.failed` | No device mutation; `data.commandRef` clears `submitted_at` on the matching row so the next push re-sends it |
+| `command.acked` | Liveness bump; the device **confirmed** it applied the command — stamps `synced_at` the same way (the strongest signal) |
+| `command.failed` / `command.expired` | No device mutation; `data.commandRef` clears `submitted_at` on the matching row so the next push re-sends it (`expired` = the command outlived its `expiresIn` before the device woke) |
 | `device.reconnect`, `device.restart`, `access.granted`, `access.denied`, `health.reader_wedged`, `health.recovery_boot` | Liveness bump (`last_seen`) |
 | `device.deployed` / `undeployed` | Stored only — no device mutation |
 | anything else | Stored for the event feed; no device mutation (new Simkura event types need no migration) |
@@ -150,7 +229,9 @@ Both run inline in the API process (started from `server.js`):
   means the motor can't actuate — and chemistry, firmware, signal, latch
   interval, firmware-reported record counts; the v1-era `osdp_stage`,
   `config_card_type`, `deep_sleep_duration_s` and `fw_door_shift_count`
-  columns were dropped in migration 087), together with the **hardware
+  columns were dropped in migration 087). Simkura's four-value device status
+  (`awake` / `asleep` / `offline` / `unknown`) is mapped to the column's
+  `online` / `offline`, together with the **hardware
   profile**: `manufacturer`,
   `hardware_version`, `num_doors`, `power_type`, `connectivity_transport`,
   `deployed`, and the three capability tiers `capabilities` / `features` /
@@ -163,7 +244,7 @@ Both run inline in the API process (started from `server.js`):
   arrive from live devices. `last_seen` never moves backwards (webhooks and
   polls both bump it). Each refresh also reconciles pushed-but-unconfirmed
   credential/shift rows against the device's v2 command records — the
-  fallback for the `command.sent` / `command.failed` webhooks (only costs a
+  fallback for the `command.*` events (only costs a
   request when something is outstanding). Also refreshed on demand when a
   device detail page loads. Disable: `SIMKURA_STATE_SYNC_ENABLED=false`.
 
@@ -223,8 +304,8 @@ never re-sent (firmware has no upsert).
 Junction rows carry a three-stage sync trail: `applied_at` (recorded in
 Loudin) → `submitted_at` (accepted by Simkura — the row also stores the
 `cmd_…` id from the 202 as `simkura_command_id`) → `synced_at` (delivered to
-the device: the `command.sent` webhook whose `data.commandRef` matches that
-id, or the state-sync reconcile seeing the record reach `sent`). A `failed`
+the device: the `command.sent` / `command.acked` event whose `data.commandRef` matches that
+id, or the state-sync reconcile seeing the record reach `sent` or `acked`). A `failed`
 / `expired` command clears `submitted_at` so the next push re-sends the row;
 the device page shows "Pushed; device confirmation pending" in between.
 Detaching a row that has been submitted — delivered or not — always queues

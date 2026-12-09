@@ -105,6 +105,32 @@ const Input = styled.input`
   font-size: 13px; font-family: inherit; width: 100%;
   &:focus { outline: none; border-color: ${({ theme }) => theme.colors.brand.primary}; }
 `;
+const Select = styled.select`
+  height: 34px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid ${({ theme }) => theme.colors.border.light};
+  background: ${({ theme }) => theme.colors.background.primary};
+  color: ${({ theme }) => theme.colors.text.primary};
+  font-size: 13px; font-family: inherit; width: 100%;
+  &:focus { outline: none; border-color: ${({ theme }) => theme.colors.brand.primary}; }
+`;
+const NoteBanner = styled.div<{ $tone: 'ok' | 'warn' }>`
+  display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; margin-bottom: 10px;
+  border-radius: 8px; font-size: 13px; line-height: 1.45; max-width: 760px;
+  background: ${({ $tone }) => ($tone === 'ok' ? '#ecfdf5' : '#fffbeb')};
+  border: 1px solid ${({ $tone }) => ($tone === 'ok' ? '#a7f3d0' : '#fde68a')};
+  color: ${({ $tone }) => ($tone === 'ok' ? '#065f46' : '#92400e')};
+  svg { flex-shrink: 0; margin-top: 2px; }
+`;
+const Explainer = styled.div`
+  margin-top: 18px; max-width: 760px;
+  display: grid; gap: 12px;
+  h2 { font-size: 12px; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase;
+       color: ${({ theme }) => theme.colors.text.tertiary}; margin: 0 0 6px; }
+  p  { font-size: 13px; line-height: 1.55; margin: 0; color: ${({ theme }) => theme.colors.text.secondary}; }
+  ul { margin: 8px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.55;
+       color: ${({ theme }) => theme.colors.text.secondary}; }
+  li { margin-bottom: 3px; }
+`;
 const FooterRow = styled.div`display: flex; align-items: center; gap: 10px; margin-top: 18px;`;
 const SavedFlash = styled.span`
   display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #166534; font-weight: 500;
@@ -137,6 +163,11 @@ function describeProbe(r: ProbeResult): string {
     : r.reason === 'bad_credentials' ? `Credentials rejected${r.status != null ? ` (HTTP ${r.status})` : ''}`
     : r.error || r.reason || 'Connection failed';
 }
+/** What a field is (or is about to be): the draft, else the saved value, else a select's first option. */
+function effectiveValue(info: IntegrationInfo, draft: Record<string, string>, field: string): string {
+  const f = info.fields[field];
+  return draft[field] || f?.value || f?.options?.[0]?.value || '';
+}
 function statusExtras(status: IntegrationInfo['status']): string[] {
   return Object.entries(status)
     .filter(([k, v]) => k !== 'configured' && k !== 'error' && typeof v === 'string' && v !== '')
@@ -162,13 +193,22 @@ function FieldRow({ f, draftValue, onChange, onClear, busy }: FieldRowProps) {
           {f.set && <SourceTag $source={f.source}>{f.source === 'db' ? 'override' : 'env'}</SourceTag>}
         </span>
       </FieldMeta>
-      <Input
-        type={f.secret ? 'password' : 'text'}
-        autoComplete="off"
-        placeholder={f.placeholder ?? (f.secret ? 'Enter new value to replace' : 'Enter new value to override')}
-        value={draftValue}
-        onChange={(e) => onChange(e.target.value)}
-      />
+      {f.options ? (
+        <Select
+          value={draftValue || f.value || f.options[0].value}
+          onChange={(e) => onChange(e.target.value)}
+        >
+          {f.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </Select>
+      ) : (
+        <Input
+          type={f.secret ? 'password' : 'text'}
+          autoComplete="off"
+          placeholder={f.placeholder ?? (f.secret ? 'Enter new value to replace' : 'Enter new value to override')}
+          value={draftValue}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      )}
       <div style={{ paddingTop: 2 }}>
         {f.source === 'db' && (
           <SecondaryButton
@@ -277,6 +317,12 @@ export default function IntegrationDetailPage() {
             </SecondaryButton>
           </HeaderRow>
 
+          {(info.status.notes ?? []).map((n, i) => (
+            <NoteBanner key={i} $tone={n.tone} role={n.tone === 'warn' ? 'alert' : 'status'}>
+              {n.tone === 'ok' ? <IconCheck size={15} /> : <IconAlertTriangle size={15} />}
+              <span>{n.text}</span>
+            </NoteBanner>
+          ))}
           {(info.description || info.docs_url) && (
             <Note>
               {info.description}
@@ -298,9 +344,20 @@ export default function IntegrationDetailPage() {
                 {describeProbe(testResult.api)}
               </ResultBanner>
             )}
+            {testResult?.api.feed && (
+              <ResultBanner $ok={testResult.api.feed.ok}>
+                {testResult.api.feed.ok ? <IconCheck size={14} /> : <IconAlertTriangle size={14} />}
+                {testResult.api.feed.ok
+                  ? 'Event feed reachable'
+                  : `Event feed unavailable${testResult.api.feed.status != null ? ` (HTTP ${testResult.api.feed.status})` : ''}${testResult.api.feed.error ? ` — ${testResult.api.feed.error}` : ''}`}
+              </ResultBanner>
+            )}
 
             <FieldGrid>
-              {Object.entries(info.fields).map(([field, f]) => (
+              {Object.entries(info.fields)
+                .filter(([, f]) => !f.visible_when
+                  || effectiveValue(info, draft, f.visible_when.field) === f.visible_when.equals)
+                .map(([field, f]) => (
                 <FieldRow
                   key={field}
                   f={f}
@@ -321,6 +378,19 @@ export default function IntegrationDetailPage() {
               )}
             </FooterRow>
           </Card>
+          {(info.sections?.length ?? 0) > 0 && (
+            <Explainer>
+              {info.sections!.map((sec) => (
+                <Card key={sec.title}>
+                  <h2>{sec.title}</h2>
+                  <p>{sec.body}</p>
+                  {sec.points && (
+                    <ul>{sec.points.map((pt) => <li key={pt}>{pt}</li>)}</ul>
+                  )}
+                </Card>
+              ))}
+            </Explainer>
+          )}
         </>
       )}
     </Page>

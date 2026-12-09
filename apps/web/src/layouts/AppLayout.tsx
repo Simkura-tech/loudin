@@ -599,7 +599,7 @@ export function AppLayout() {
               <NavSection>Operations</NavSection>
               <NavItem to="/app/companies">
                 <IconBuilding size={18} strokeWidth={1.75} />
-                Directory
+                Accounts
               </NavItem>
               <NavItem to="/app/devices">
                 <IconLock size={18} strokeWidth={1.75} />

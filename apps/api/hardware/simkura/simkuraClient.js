@@ -7,21 +7,14 @@
  *                         separate /state endpoint in v2)
  *   - Device commands    (v2 resource-style endpoints — one method per
  *                         operation, all async 202 + queued-command record)
- *   - Webhook management (v1 CRUD + test + secret rotation + deliveries;
- *                         /v2/webhooks is not drafted yet)
+ *   - Webhook management (CRUD + test + secret rotation + deliveries)
  *
- * Contract source: simkura-core/api/openapi/v2.yaml (docs.simkura.com).
+ * Contract source: the Simkura v2 OpenAPI spec (docs.simkura.com).
  *
- * Auth: a static API key sent as a Bearer token on every request.
- * The public sandbox key (sk_demo_simkura_sandbox) is v2-only and read-only.
- *
- * Use the singleton (env-var credentials) for the default case:
- *   const simkura = require('./hardware/simkura');
- *   await simkura.client.unlockDoor(hwId);
- *
- * Or instantiate with alternate credentials:
- *   const { SimkuraClient } = require('./hardware/simkura');
- *   const client = new SimkuraClient({ apiUrl, apiKey });
+ * Base URL: every deployment talks to a Simkura instance — SIMKURA_API_URL,
+ * default https://loudin.simkura.com (the community instance: each fork is
+ * an installer account there). Host only; the client appends /api/v2, and a
+ * pasted trailing "/api" is tolerated.
  */
 
 'use strict';
@@ -32,6 +25,28 @@ const { profileFromResource } = require('./hardwareProfile');
 
 const API_V1 = '/api/v1';
 const API_V2 = '/api/v2';
+
+/**
+ * Host-only base URL. Strips whitespace, trailing slashes and a pasted
+ * trailing "/api" (the docs show https://<instance>.simkura.com/api), since
+ * the client adds /api/v2 itself.
+ */
+function normalizeApiUrl(url) {
+  if (typeof url !== 'string') return url;
+  return url.trim().replace(/\/+$/, '').replace(/\/api$/i, '');
+}
+
+/**
+ * Collapse Simkura's device status onto what our `devices.status` column
+ * holds. v2 reports awake | asleep | offline | unknown; earlier instances
+ * said 'online' for a sleeping device. awake / asleep / online are all
+ * "reachable" → 'online'. Anything else is 'unknown' (not mirrored).
+ */
+function normalizeStatus(status) {
+  if (status === 'awake' || status === 'asleep' || status === 'online') return 'online';
+  if (status === 'offline') return 'offline';
+  return 'unknown';
+}
 
 /**
  * Flatten a v2 list item (the "spine": meta + device + capabilities +
@@ -48,7 +63,7 @@ function normalizeSpine(item) {
     device_id:        id,
     device_type:      profile.device_type ?? 'sb6',
     firmware_version: item.device.firmware ?? null,
-    status:           item.meta?.status ?? null,       // 'online'|'offline'|'unknown'
+    status:           item.meta?.status == null ? null : normalizeStatus(item.meta.status), // 'online'|'offline'|'unknown'
     last_seen:        item.meta?.lastSeen ?? null,
     deployed:         item.meta?.deployed ?? null,
     capabilities:     Array.isArray(item.capabilities) ? item.capabilities : [],
@@ -112,7 +127,7 @@ class SimkuraClient {
    */
   _init() {
     const options = this._options;
-    this.apiUrl  = options.apiUrl  || defaultConfig.apiUrl;
+    this.apiUrl  = normalizeApiUrl(options.apiUrl || defaultConfig.apiUrl);
     this.apiKey  = options.apiKey  || defaultConfig.apiKey;
     this.timeout = options.timeout || defaultConfig.timeout;
 
@@ -254,6 +269,15 @@ class SimkuraClient {
     return r.data;
   }
 
+  /**
+   * Claim a device into the key's own account (POST /v2/devices/:id/claim).
+   * 409 `device_already_claimed` when another account holds it.
+   */
+  async claimDevice(hardwareDeviceId) {
+    const r = await this.client.post(`${API_V2}/devices/${hardwareDeviceId}/claim`, {});
+    return r.data;
+  }
+
   // ──────────────────────────────────────────────────────────────────────
   // Commands — v2 resource-style. Every command endpoint is async: a 202
   // returns a queued-command record { id: 'cmd_…', operation, door, status,
@@ -266,39 +290,60 @@ class SimkuraClient {
   // stack — hence devicePush's pre-flight check before a rebuild.
   // ──────────────────────────────────────────────────────────────────────
 
+  /**
+   * Resolve a command route: commands are addressed to the device
+   * (/devices/:id/<sub>). `door` is a query parameter, sent only for
+   * door-scoped commands on a door other than 1; credentials, shifts and
+   * holidays are stored once per device and take no door.
+   */
+  _route(deviceId, door, sub, { doorScoped = true } = {}) {
+    const d = Number(door);
+    return {
+      url:    `/devices/${deviceId}/${sub}`,
+      params: doorScoped && Number.isInteger(d) && d > 1 ? { door: d } : {},
+    };
+  }
+
   /** Internal: fire one v2 command request and return the 202 record. */
-  async _command(method, path, { body, params } = {}) {
-    const r = await this.client.request({ method, url: `${API_V2}${path}`, data: body, params });
+  async _command(method, route, { body, params } = {}) {
+    const r = await this.client.request({
+      method,
+      url:    `${API_V2}${route.url}`,
+      data:   body,
+      params: { ...route.params, ...params },
+    });
     return r.data;
   }
 
   /** Momentary unlock (lock.unlock) — re-locks after the door's latchInterval. */
   unlockDoor(deviceId, door = 1) {
-    return this._command('post', `/devices/${deviceId}/doors/${door}/unlock`, { body: {} });
+    return this._command('post', this._route(deviceId, door, 'unlock'), { body: {} });
   }
 
   /** Persistent lock state (lock.set-state): locked | unlocked | lockdown |
    *  normal ('normal' clears a cloud override — door returns to schedule). */
   setLockState(deviceId, door, state) {
-    return this._command('put', `/devices/${deviceId}/doors/${door}/lock-state`, { body: { state } });
+    return this._command('put', this._route(deviceId, door, 'lock-state'), { body: { state } });
   }
 
   /** Door config (lock.configure) — PATCH semantics, ≥1 of { latchInterval,
    *  readerTechnology }. latchInterval queues to the device; readerTechnology
    *  is platform-recorded (202 with a cfg_… record already 'sent'). */
   configureDoor(deviceId, door, patch) {
-    return this._command('patch', `/devices/${deviceId}/doors/${door}/config`, { body: patch });
+    return this._command('patch', this._route(deviceId, door, 'lock-config'), { body: patch });
   }
 
   /** credentials.add — { type, cardNumber?, facilityCode?, pinCode?, class? }. */
   addCredential(deviceId, door, body) {
-    return this._command('post', `/devices/${deviceId}/doors/${door}/credentials`, { body });
+    return this._command('post',
+      this._route(deviceId, door, 'credentials', { doorScoped: false }), { body });
   }
 
   /** credentials.remove — credentialId is the card number, or the PIN code
    *  with opts.type = 'pin'. opts.facilityCode applies to card types only. */
   removeCredential(deviceId, door, credentialId, opts = {}) {
-    return this._command('delete', `/devices/${deviceId}/doors/${door}/credentials/${credentialId}`, {
+    return this._command('delete',
+      this._route(deviceId, door, `credentials/${credentialId}`, { doorScoped: false }), {
       params: {
         ...(opts.type ? { type: opts.type } : {}),
         ...(opts.facilityCode != null ? { facilityCode: opts.facilityCode } : {}),
@@ -307,48 +352,53 @@ class SimkuraClient {
   }
 
   clearCredentials(deviceId, door = 1) {
-    return this._command('delete', `/devices/${deviceId}/doors/${door}/credentials`, { params: { confirm: 'all' } });
+    return this._command('delete',
+      this._route(deviceId, door, 'credentials', { doorScoped: false }), { params: { confirm: 'all' } });
   }
 
   /** shifts.add — { shiftId (1–255 firmware slot), start, end, days, type }. */
   addShift(deviceId, door, body) {
-    return this._command('post', `/devices/${deviceId}/doors/${door}/shifts`, { body });
+    return this._command('post',
+      this._route(deviceId, door, 'shifts', { doorScoped: false }), { body });
   }
 
   clearShifts(deviceId, door = 1) {
-    return this._command('delete', `/devices/${deviceId}/doors/${door}/shifts`, { params: { confirm: 'all' } });
+    return this._command('delete',
+      this._route(deviceId, door, 'shifts', { doorScoped: false }), { params: { confirm: 'all' } });
   }
 
   /** holidays.add — { holidayId (1–255), start, end (ISO), behavior }. */
   addHoliday(deviceId, door, body) {
-    return this._command('post', `/devices/${deviceId}/doors/${door}/holidays`, { body });
+    return this._command('post',
+      this._route(deviceId, door, 'holidays', { doorScoped: false }), { body });
   }
 
   clearHolidays(deviceId, door = 1) {
-    return this._command('delete', `/devices/${deviceId}/doors/${door}/holidays`, { params: { confirm: 'all' } });
+    return this._command('delete',
+      this._route(deviceId, door, 'holidays', { doorScoped: false }), { params: { confirm: 'all' } });
   }
 
   /** schedule.set — replaces the door's shift binding. shiftIds must be
    *  non-empty and reference shifts already defined on the device. */
   setDoorSchedule(deviceId, door, shiftIds) {
-    return this._command('put', `/devices/${deviceId}/doors/${door}/schedule`, { body: { shiftIds } });
+    return this._command('put', this._route(deviceId, door, 'schedule'), { body: { shiftIds } });
   }
 
   /** schedule.clear — unbind the door schedule (also the documented first
    *  step before wiping shifts the schedule references). */
   clearDoorSchedule(deviceId, door = 1) {
-    return this._command('delete', `/devices/${deviceId}/doors/${door}/schedule`);
+    return this._command('delete', this._route(deviceId, door, 'schedule'));
   }
 
   /** device.configure — PATCH, currently { batteryChemistry }
    *  (platform-recorded; 202 with a cfg_… record already 'sent'). */
   configureDevice(deviceId, patch) {
-    return this._command('patch', `/devices/${deviceId}/config`, { body: patch });
+    return this._command('patch', { url: `/devices/${deviceId}/config`, params: {} }, { body: patch });
   }
 
   /** device.reboot — soft reboot, preserves data. */
   rebootDevice(deviceId) {
-    return this._command('post', `/devices/${deviceId}/reboot`, { body: {} });
+    return this._command('post', { url: `/devices/${deviceId}/reboot`, params: {} }, { body: {} });
   }
 
   /**
@@ -369,55 +419,78 @@ class SimkuraClient {
   }
 
   // ──────────────────────────────────────────────────────────────────────
-  // Webhook management  (POST/GET/PUT/DELETE /api/v1/webhooks[/...])
+  // Event feed — the pull side of webhooks (same v2 envelope). Needs no
+  // inbound port: advance a cursor, optionally long-polling.
+  // ──────────────────────────────────────────────────────────────────────
+
+  /**
+   * One page of GET /v2/events, oldest first.
+   *   cursor  — previous page's nextCursor, or 'latest' to start from now
+   *   wait    — long-poll ms (≤ 25000); the HTTP timeout is raised to match
+   * Resolves { events, nextCursor, hasMore }. A cursor older than the
+   * retention window rejects with 410 and `oldestCursor` in the body.
+   */
+  async getEvents({ cursor, limit = 100, wait = 0 } = {}) {
+    const params = { limit };
+    if (cursor) params.cursor = cursor;
+    if (wait > 0) params.wait = Math.min(wait, 25000);
+    const r = await this.client.get(`${API_V2}/events`, {
+      params,
+      timeout: Math.max(this.timeout, (params.wait || 0) + 10000),
+    });
+    return r.data;
+  }
+
+  // ──────────────────────────────────────────────────────────────────────
+  // Webhook management  (/api/v2/webhooks)
   //
-  // Loudin registers ONE webhook against the platform's Simkura account
-  // pointing at /api/webhooks/simkura.
+  // One webhook per deployment, pointing at its /api/webhooks/simkura.
+  // create / rotate resolve to { webhook, secret } — Simkura shows the HMAC
+  // secret exactly once, so the caller must persist it immediately.
   // ──────────────────────────────────────────────────────────────────────
 
   async listWebhooks() {
-    const r = await this.client.get(`${API_V1}/webhooks`);
-    if (Array.isArray(r.data)) return r.data;
-    if (Array.isArray(r.data?.webhooks)) return r.data.webhooks;
-    return [];
+    const r = await this.client.get(`${API_V2}/webhooks`);
+    return Array.isArray(r.data?.webhooks) ? r.data.webhooks : [];
   }
 
   async getWebhook(id) {
-    const r = await this.client.get(`${API_V1}/webhooks/${id}`);
+    const r = await this.client.get(`${API_V2}/webhooks/${id}`);
     return r.data?.webhook ?? r.data;
   }
 
-  /**
-   * Register a new webhook. The response includes the HMAC secret —
-   * Simkura only shows it on creation, capture and persist it immediately.
-   */
+  /** Register a new webhook → { webhook, secret }. */
   async createWebhook(cfg) {
-    const r = await this.client.post(`${API_V1}/webhooks`, cfg);
-    return r.data?.webhook ?? r.data;
+    const r = await this.client.post(`${API_V2}/webhooks`, cfg);
+    const webhook = r.data?.webhook ?? r.data;
+    return { webhook, secret: r.data?.secret ?? webhook?.secret ?? null };
   }
 
   async updateWebhook(id, patch) {
-    const r = await this.client.put(`${API_V1}/webhooks/${id}`, patch);
-    return r.data?.webhook ?? r.data;
+    const r = await this.client.put(`${API_V2}/webhooks/${id}`, patch);
+    return (r.data?.webhook ?? r.data);
   }
 
   async deleteWebhook(id) {
-    await this.client.delete(`${API_V1}/webhooks/${id}`);
+    await this.client.delete(`${API_V2}/webhooks/${id}`);
     return { success: true };
   }
 
   async testWebhook(id) {
-    const r = await this.client.post(`${API_V1}/webhooks/${id}/test`);
+    const r = await this.client.post(`${API_V2}/webhooks/${id}/test`);
     return r.data;
   }
 
+  /** Rotate the signing secret → { webhook, secret } (webhook is null when
+   *  the instance answers with the secret alone). */
   async regenerateWebhookSecret(id) {
-    const r = await this.client.post(`${API_V1}/webhooks/${id}/regenerate-secret`);
-    return r.data?.webhook ?? r.data;
+    const r = await this.client.post(`${API_V2}/webhooks/${id}/rotate-secret`);
+    const webhook = r.data?.webhook ?? null;
+    return { webhook, secret: r.data?.secret ?? webhook?.secret ?? null };
   }
 
   async getWebhookDeliveries(id, params = {}) {
-    const r = await this.client.get(`${API_V1}/webhooks/${id}/deliveries`, { params });
+    const r = await this.client.get(`${API_V2}/webhooks/${id}/deliveries`, { params });
     return r.data;
   }
 }
@@ -428,4 +501,6 @@ const client = new SimkuraClient();
 module.exports = client;
 module.exports.SimkuraClient = SimkuraClient;
 module.exports.normalizeSpine = normalizeSpine; // exported for tests
+module.exports.normalizeStatus = normalizeStatus;
+module.exports.normalizeApiUrl = normalizeApiUrl;
 module.exports.upstreamErrorMessage = upstreamErrorMessage;

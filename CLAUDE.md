@@ -126,9 +126,13 @@ DB_PASSWORD=...
 JWT_SECRET=...
 JWT_EXPIRE=24h
 
-# Simkura (platform-level credentials)
-SIMKURA_API_URL=https://api.simkura.com
+# Simkura (platform-level key). Every deployment is an installer account on
+# the Loudin community instance; the URL is host-only (client appends /api/v2).
+SIMKURA_API_URL=https://loudin.simkura.com
 SIMKURA_API_KEY=...
+# SIMKURA_EVENTS=feed                  # 'feed' (default, no public URL) | 'webhook'
+# SIMKURA_REQUIRE_COMPANY_KEYS=true    # refuse commands for companies with no key of their own
+# KEY_ENCRYPTION_SECRET=...            # encrypts per-company Simkura keys (falls back to JWT_SECRET)
 SIMKURA_WEBHOOK_SECRET=...
 
 # URLs

@@ -8,6 +8,24 @@
 
 const { query } = require('../../database/db');
 const { upstreamErrorMessage } = require('../../hardware/simkura');
+const simkuraKeys = require('../../services/tenancy/simkuraKeys');
+
+/**
+ * The Simkura client for a company's doors: its own API key when it has
+ * one, else the platform key (see services/tenancy/simkuraKeys.js). Answers
+ * 409 and resolves null when keys are required and the company has none.
+ */
+async function clientForCompany(res, companyId) {
+  try {
+    return await simkuraKeys.clientFor(companyId);
+  } catch (err) {
+    if (err.code === 'COMPANY_KEY_REQUIRED') {
+      res.status(409).json({ error: 'Conflict', message: err.message });
+      return null;
+    }
+    throw err;
+  }
+}
 const boardCatalog = require('../../hardware/simkura/boardCatalog');
 const featureFlags = require('../../services/platform/featureFlags');
 
@@ -174,7 +192,8 @@ async function sendCommand(req, res, next) {
       }
     }
 
-    const simkura = require('../../hardware/simkura').client;
+    const simkura = await clientForCompany(res, auth.device?.company_id);
+    if (!simkura) return;
     if (!simkura.isAvailable()) {
       return res.status(503).json({
         error: 'Service Unavailable',
@@ -245,7 +264,8 @@ async function pushDevice(req, res, next) {
       return notFound(res);
     }
 
-    const simkura = require('../../hardware/simkura').client;
+    const simkura = await clientForCompany(res, device.company_id);
+    if (!simkura) return;
     if (!simkura.isAvailable()) {
       return res.status(503).json({
         error: 'Service Unavailable',
@@ -291,7 +311,8 @@ async function clearDevice(req, res, next) {
       return notFound(res);
     }
 
-    const simkura = require('../../hardware/simkura').client;
+    const simkura = await clientForCompany(res, device.company_id);
+    if (!simkura) return;
     if (!simkura.isAvailable()) {
       return res.status(503).json({
         error: 'Service Unavailable',
@@ -337,7 +358,8 @@ async function getQueue(req, res, next) {
       return notFound(res);
     }
 
-    const simkura = require('../../hardware/simkura').client;
+    const simkura = await clientForCompany(res, device.company_id);
+    if (!simkura) return;
     if (!simkura.isAvailable()) {
       return res.json({ available: false, queue: [] });
     }

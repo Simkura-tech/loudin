@@ -28,10 +28,16 @@ export interface IntegrationField {
   placeholder?: string;
   /** Optional help text shown under the field label. */
   help?: string;
+  /** When present the field is a choice: render a select instead of text. */
+  options?: { value: string; label: string }[];
+  /** Hide this field unless another field currently has this value. */
+  visible_when?: { field: string; equals: string };
 }
 
 export interface IntegrationStatus {
   configured: boolean;
+  /** Banners shown under the page header (live health, setup problems). */
+  notes?: { tone: 'ok' | 'warn'; text: string }[];
   /**
    * Descriptors may add display-ready extras (e.g. Simkura's auth_mode:
    * "OAuth" | "API key"). String values are rendered as header pills.
@@ -47,6 +53,8 @@ export interface IntegrationInfo {
   /** Keyed by field slug; insertion order is the descriptor's field order. */
   fields: Record<string, IntegrationField>;
   status: IntegrationStatus;
+  /** Descriptor-authored explainer cards (title, prose, optional bullets). */
+  sections?: { title: string; body: string; points?: string[] }[];
 }
 
 export interface IntegrationsResponse {
@@ -60,6 +68,8 @@ export interface ProbeResult {
   status?: number | null;
   reason?: string;
   error?: string;
+  /** Event-feed probe (feed mode only). */
+  feed?: { ok: boolean; status?: number | null; error?: string };
 }
 
 export interface TestResponse {

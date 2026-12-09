@@ -5,8 +5,8 @@
  * no separate /state endpoint) for every live device row and mirrors it into
  * `devices`:
  *
- *   status              ← meta.status ('online' | 'offline'; 'unknown' ignored —
- *                          not in the column's CHECK constraint)
+ *   status              ← meta.status (awake / asleep → 'online'; 'offline';
+ *                          'unknown' ignored — not in the column's CHECK constraint)
  *   last_seen           ← meta.lastSeen (never moved backwards — a webhook
  *                          event may have bumped it more recently)
  *   door_state          ← doors[0].lock.state
@@ -65,6 +65,7 @@
  */
 
 const { client: simkuraClient } = require('./');
+const { normalizeStatus } = require('./simkuraClient');
 const { profileFromResource, bindValue } = require('./hardwareProfile');
 const { query } = require('../../database/db');
 const events = require('../../integrations/events');
@@ -104,7 +105,9 @@ function fieldsFromState(resource) {
   // whether or not the device has ever checked in.
   const out = profileFromResource(resource);
 
-  if (STATUSES.has(resource?.meta?.status)) out.status = resource.meta.status;
+  // awake / asleep / (older) online → 'online'; 'unknown' is not mirrored.
+  const status = normalizeStatus(resource?.meta?.status);
+  if (STATUSES.has(status)) out.status = status;
 
   // A device that has never checked in (lastSeen null) has nothing measured
   // yet — mirroring its defaults would show a factory-new lock as "0%
@@ -203,12 +206,12 @@ function fieldsFromState(resource) {
  * Returns 'updated', 'skipped' (403/404 or nothing usable in the payload),
  * or throws on other upstream errors.
  */
-async function refreshDevice(hwId) {
-  if (!simkuraClient.isAvailable()) return 'skipped';
+async function refreshDevice(hwId, client = simkuraClient) {
+  if (!client.isAvailable()) return 'skipped';
 
   let state;
   try {
-    state = await simkuraClient.getDevice(hwId);
+    state = await client.getDevice(hwId);
   } catch (err) {
     const status = err.response?.status;
     if (status === 403 || status === 404) return 'skipped';
@@ -245,7 +248,7 @@ async function refreshDevice(hwId) {
   // deployments without a registered webhook and any missed delivery. Only
   // costs a request when something is actually outstanding.
   try {
-    const ack = await commandAck.reconcile(hwId, simkuraClient);
+    const ack = await commandAck.reconcile(hwId, client);
     if (ack.sent > 0 || ack.failed > 0) {
       console.log(`[simkura-state] ${hwId}: reconciled ${ack.sent} sent, ${ack.failed} failed command(s)`);
     }
@@ -320,18 +323,24 @@ async function tick() {
     let updated = 0;
     let skipped = 0;
 
-    if (simkuraClient.isAvailable()) {
+    {
+      // Each device is read with its owner's key; unclaimed devices use the
+      // platform key (which may not be configured → skipped).
+      const keys = require('../../services/tenancy/simkuraKeys');
       const { rows } = await query(
-        `SELECT device_id FROM devices WHERE deleted_at IS NULL ORDER BY id`
+        `SELECT device_id, company_id FROM devices WHERE deleted_at IS NULL ORDER BY id`
       );
       fetched = rows.length;
-      for (const { device_id: hwId } of rows) {
+      for (const { device_id: hwId, company_id: companyId } of rows) {
         try {
-          const verdict = await refreshDevice(hwId);
+          const client = await keys.clientFor(companyId);
+          const verdict = await refreshDevice(hwId, client);
           if (verdict === 'updated') updated += 1;
           else                       skipped += 1;
         } catch (err) {
-          console.error('[simkura-state] refresh failed for', hwId, '—', err.message);
+          if (err.code !== 'COMPANY_KEY_REQUIRED') {
+            console.error('[simkura-state] refresh failed for', hwId, '—', err.message);
+          }
           skipped += 1;
         }
       }

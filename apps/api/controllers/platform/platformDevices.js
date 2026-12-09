@@ -11,7 +11,7 @@
  */
 
 const { query } = require('../../database/db');
-const { client: simkuraClient } = require('../../hardware/simkura');
+const simkuraKeys = require('../../services/tenancy/simkuraKeys');
 
 function mergedRow({ hwId, simkura, local }) {
   return {
@@ -40,17 +40,30 @@ async function list(req, res, next) {
   try {
     // 1. Pull from Simkura. If it fails we still want our local view.
     let simkuraDevices = [];
-    let simkura = { available: simkuraClient.isAvailable(), error: null, count: 0 };
-
-    if (simkura.available) {
-      try {
-        const r = await simkuraClient.getDevices();
-        simkuraDevices = Array.isArray(r?.devices) ? r.devices : [];
-        simkura.count = simkuraDevices.length;
-      } catch (err) {
-        simkura.error = err.message || 'Simkura request failed';
+    // A key reaches only its own end user's devices, so the fleet is the
+    // union of every key's list (plus the platform key's, if it is allowed).
+    let simkura = { available: false, error: null, count: 0, sources: 0 };
+    const errors = [];
+    try {
+      const sources = await simkuraKeys.listSources();
+      simkura.available = sources.length > 0;
+      simkura.sources = sources.length;
+      const seen = new Set();
+      for (const src of sources) {
+        try {
+          const r = await src.client.getDevices();
+          for (const d of Array.isArray(r?.devices) ? r.devices : []) {
+            if (d?.device_id && !seen.has(d.device_id)) { seen.add(d.device_id); simkuraDevices.push(d); }
+          }
+        } catch (err) {
+          errors.push(`${src.id}: ${err.message || 'request failed'}`);
+        }
       }
+      simkura.count = simkuraDevices.length;
+    } catch (err) {
+      errors.push(err.message || 'Simkura request failed');
     }
+    if (errors.length) simkura.error = errors.join('; ');
 
     // 2. Our DB view of every device, joined to the owning company.
     const { rows: dbRows } = await query(

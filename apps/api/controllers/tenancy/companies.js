@@ -54,6 +54,8 @@ function publicCompany(row) {
     zip:                 row.zip,
     country:             row.country,
     user_count:          row.user_count ?? 0,
+    // Last four characters of the company's active Simkura API key, or null.
+    simkura_key_last4:   row.simkura_key_last4 ?? null,
     device_count:        row.device_count ?? 0,
     // Lifecycle audit — non-null when an action has happened.
     suspended_at:             row.suspended_at,
@@ -72,7 +74,7 @@ function publicCompany(row) {
 }
 
 // â”€â”€ GET /api/companies â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-//   ?type=platform|end_user
+//   ?type=platform|end_user|installer   (comma-separated for several)
 //   ?status=active|inactive|suspended|canceled
 //   ?search=…           matches name / company_email (ILIKE)
 //   ?limit=…&offset=…   (limit clamped to MAX_LIMIT)
@@ -87,9 +89,10 @@ async function list(req, res, next) {
     const filterParams = [];
     let where = 'c.deleted_at IS NULL';
 
-    if (type && ALLOWED_TYPES.includes(type)) {
-      filterParams.push(type);
-      where += ` AND c.company_type = $${filterParams.length}`;
+    const types = String(type || '').split(',').map((t) => t.trim()).filter((t) => ALLOWED_TYPES.includes(t));
+    if (types.length > 0) {
+      filterParams.push(types);
+      where += ` AND c.company_type = ANY($${filterParams.length})`;
     }
     if (status && ALLOWED_STATUSES.includes(status)) {
       filterParams.push(status);
@@ -117,7 +120,9 @@ async function list(req, res, next) {
                 c.cancellation_reason, c.cancellation_reason_code,
                 c.created_at, c.updated_at,
                 (SELECT COUNT(*)::int FROM users   u WHERE u.company_id = c.id AND u.deleted_at IS NULL) AS user_count,
-                (SELECT COUNT(*)::int FROM devices d WHERE d.company_id = c.id AND d.deleted_at IS NULL) AS device_count
+                (SELECT COUNT(*)::int FROM devices d WHERE d.company_id = c.id AND d.deleted_at IS NULL) AS device_count,
+                (SELECT k.key_last4 FROM company_simkura_keys k
+                  WHERE k.company_id = c.id AND k.revoked_at IS NULL) AS simkura_key_last4
            FROM companies c
       LEFT JOIN companies p ON p.id = c.parent_company_id AND p.deleted_at IS NULL
           WHERE ${where}
