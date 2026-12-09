@@ -338,17 +338,33 @@ export const devicesApi = {
    * ends with the given suffix. Suffix is matched case-insensitively;
    * fewer than 3 chars returns an empty list.
    */
-  searchUnclaimed: (suffix: string) =>
+  searchUnclaimed: (suffix: string, provider?: string) =>
     api.get<
       { devices: UnclaimedDevice[]; match_suffix: string },
       { devices: UnclaimedDevice[]; match_suffix: string }
-    >('/api/devices/unclaimed', { params: { suffix } }),
+    >('/api/devices/unclaimed', { params: { suffix, ...(provider ? { provider } : {}) } }),
+
+  /** Hardware providers this deployment offers, and which the caller's company can use. */
+  providers: () =>
+    api.get<
+      { providers: HardwareProvider[]; default: string },
+      { providers: HardwareProvider[]; default: string }
+    >('/api/devices/providers'),
+
+  /**
+   * "Find device" before claiming: what is it and what can it do? See
+   * DeviceLookup.status for the outcomes. Never claims anything.
+   */
+  lookup: (deviceId: string, provider?: string) =>
+    api.get<DeviceLookup, DeviceLookup>('/api/devices/lookup', {
+      params: { device_id: deviceId, ...(provider ? { provider } : {}) },
+    }),
 
   /**
    * Claim a device for the caller's company. Returns the new device row.
    * 409 if the device is already claimed; 404 if Simkura doesn't know it.
    */
-  claim: (payload: { device_id: string; device_name: string }) =>
+  claim: (payload: { device_id: string; device_name: string; provider?: string }) =>
     api.post<{ device: Device }, { device: Device }>(
       '/api/devices/claim',
       payload,
@@ -364,6 +380,47 @@ export const devicesApi = {
       `/api/devices/${id}/release`,
     ).then((r) => r.device),
 };
+
+export interface HardwareProvider {
+  id: string;
+  label: string;
+  /** What this provider's credential is called, e.g. "API key". */
+  credential_label: string;
+  has_own_credential: boolean;
+  /** The company can use it now (own credential, or a platform fallback). */
+  usable: boolean;
+  can_lookup: boolean;
+}
+
+/** The hardware facts a lookup can show before a device is added. */
+export interface LookupDevice {
+  device_type: string | null;
+  display_name: string | null;
+  manufacturer: string | null;
+  firmware_version: string | null;
+  num_doors: number | null;
+  power_type: 'battery' | 'plugin' | null;
+  connectivity_transport: 'cellular' | 'wifi' | 'ethernet' | null;
+  capabilities: DeviceCapability[] | null;
+  features: Record<string, boolean> | null;
+  supported: Record<string, string[]> | null;
+  card_formats: string[] | null;
+}
+
+export interface DeviceLookup {
+  provider: string;
+  device_id: string;
+  /**
+   * claimable   — the provider says this company can add it
+   * available   — the company already holds it at the provider; not yet added here
+   * unverified  — the provider can't tell without adding it; the user may still try
+   * unavailable — cannot be added (held elsewhere / unknown); `reason` says why
+   * added       — already on this company's list
+   */
+  status: 'claimable' | 'available' | 'unverified' | 'unavailable' | 'added';
+  reason?: string;
+  device: LookupDevice | null;
+}
 
 export interface UnclaimedDevice {
   device_id: string;

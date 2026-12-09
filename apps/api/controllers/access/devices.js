@@ -11,7 +11,8 @@
  * just a read of whatever the DB has cached.
  */
 
-const { query } = require('../../database/db');
+const db = require('../../database/db');
+const query = (...args) => db.query(...args);
 const { recordAudit } = require('../../services/platform/audit');
 const providers = require('../../hardware');
 const { PROFILE_COLUMNS, bindValue } = require('../../hardware/columns');
@@ -541,6 +542,116 @@ async function searchUnclaimed(req, res, next) {
   }
 }
 
+// ── GET /api/devices/providers ───────────────────────────────────────────────
+// The hardware providers this deployment offers, and whether the caller's
+// company can use each right now (its own credential, or a platform fallback).
+// Feeds the provider picker on the Add device flow.
+async function listProviders(req, res, next) {
+  try {
+    const companyId = req.user.company_id;
+    const out = [];
+    for (const adapter of providers.list()) {
+      const own = await credentials.getActive(companyId, adapter.id);
+      const fallback = !credentials.required() && adapter.fallback() != null;
+      out.push({
+        id: adapter.id,
+        label: adapter.label,
+        credential_label: adapter.credentials.label,
+        has_own_credential: !!own,
+        usable: !!own || fallback,
+        can_lookup: typeof adapter.fleet.lookup === 'function',
+      });
+    }
+    return res.json({ providers: out, default: credentials.DEFAULT_PROVIDER });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+// ── GET /api/devices/lookup?device_id=…&provider=… ───────────────────────────
+// "Find device" before claiming: what is this device and what can it do?
+//
+//   status:
+//     'claimable'  the provider says this account can claim it
+//     'available'  the account already holds it at the provider (not yet added here)
+//     'unverified' the provider can't tell us without claiming — the user may
+//                  still add it (the claim will fail cleanly if it is wrong)
+//     'unavailable' cannot be claimed (held elsewhere / doesn't exist) — `reason` says why
+//     'added'      already on this company's device list
+//
+// `device` carries the capability tiers when known, so the UI can show what
+// the hardware supports before the user commits.
+async function lookupDevice(req, res, next) {
+  try {
+    const hwId = String(req.query.device_id || '').trim();
+    if (!hwId) return badRequest(res, 'device_id is required');
+    const companyId = req.user.company_id;
+
+    const conn = await callerConnection(res, req.query.provider, companyId);
+    if (!conn) return;
+    const { adapter, ctx } = conn;
+    const base = { provider: adapter.id, device_id: hwId };
+
+    // Already in Loudin?
+    const { rows: [existing] } = await query(
+      `SELECT company_id FROM devices WHERE device_id = $1 AND deleted_at IS NULL LIMIT 1`, [hwId]);
+    if (existing?.company_id != null) {
+      return res.json({
+        ...base,
+        status: existing.company_id === companyId ? 'added' : 'unavailable',
+        reason: existing.company_id === companyId
+          ? 'This device is already on your list.'
+          : 'That device is already registered to another account.',
+      });
+    }
+
+    let facts = null;
+    let status = 'unverified';
+    let reason = `${adapter.label} can't confirm this device until it is added. You can still add it.`;
+    try {
+      if (typeof adapter.fleet.lookup === 'function') {
+        const r = await adapter.fleet.lookup(ctx, hwId);
+        facts = r.facts ?? null;
+        status = r.claimable ? 'claimable' : 'unavailable';
+        reason = r.claimable ? undefined : (r.reason || 'This device cannot be added.');
+      } else {
+        facts = await adapter.fleet.get(ctx, hwId);
+        status = 'available';
+        reason = undefined;
+      }
+    } catch (err) {
+      const st = err.status ?? err.response?.status;
+      if (typeof adapter.fleet.lookup !== 'function' && (st === 403 || st === 404)) {
+        // Not visible to this account: expected for an unclaimed device.
+      } else {
+        return res.status(502).json({ error: 'Upstream error', message: upstreamErrorMessage(err) });
+      }
+    }
+
+    let device = null;
+    if (facts) {
+      const c = facts.columns ?? {};
+      const board = (await boardCatalog.load()).resolve({ manufacturer: c.manufacturer, device_type: c.device_type });
+      device = {
+        device_type: c.device_type ?? null,
+        display_name: board?.display_name ?? null,
+        manufacturer: c.manufacturer ?? board?.manufacturer ?? null,
+        firmware_version: c.firmware_version ?? null,
+        num_doors: c.num_doors ?? board?.num_doors ?? null,
+        power_type: c.power_type ?? board?.power_type ?? null,
+        connectivity_transport: c.connectivity_transport ?? null,
+        capabilities: c.capabilities ?? board?.capabilities ?? null,
+        features: c.features ?? board?.features ?? null,
+        supported: c.supported ?? board?.supported ?? null,
+        card_formats: c.card_formats ?? null,
+      };
+    }
+    return res.json({ ...base, status, ...(reason ? { reason } : {}), device });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 // â”€â”€ POST /api/devices/claim â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // Claim an unclaimed device for the caller's company. Body:
 //   { device_id: <hardware id>, device_name: <required friendly label> }
@@ -743,4 +854,4 @@ async function releaseDevice(req, res, next) {
   }
 }
 
-module.exports = { list, get, update, listEvents, listCompanyEvents, searchUnclaimed, claimDevice, releaseDevice };
+module.exports = { list, get, update, listEvents, listCompanyEvents, searchUnclaimed, claimDevice, releaseDevice, listProviders, lookupDevice };

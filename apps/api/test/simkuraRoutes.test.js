@@ -613,3 +613,90 @@ describe('Review fixes', () => {
     } finally { db.query = realQuery; keys.invalidate(4243); }
   });
 });
+
+describe('Add device: provider list + lookup', () => {
+  const providers = require('../hardware');
+  const keys = require('../services/tenancy/providerCredentials');
+  const { lookupDevice, listProviders } = require('../controllers/access/devices');
+  const { SimkuraClient } = require('../hardware/simkura');
+  let realQuery, realGetDevice;
+
+  beforeEach(() => {
+    realQuery = db.query; realGetDevice = SimkuraClient.prototype.getDevice;
+    if (!providers.has('example')) providers.register(require('../hardware/example/adapter'));
+    require('../hardware/example/adapter')._reset();
+  });
+  afterEach(() => { db.query = realQuery; SimkuraClient.prototype.getDevice = realGetDevice; keys.invalidateAll(); });
+
+  const res = () => { const r = { code: 200, body: null }; r.status = (c) => { r.code = c; return r; }; r.json = (b) => { r.body = b; return r; }; return r; };
+  const req = (query) => ({ query, user: { company_id: 2, user_id: 1, company_type: 'end_user' } });
+
+  /** db stub: `own` = providers the company holds a credential for; `device` = existing devices row. */
+  function stubDb({ own = [], device = null } = {}) {
+    db.query = async (sql, params) => {
+      if (/FROM company_provider_keys/.test(sql)) {
+        const row = own.includes(params[1]) ? [{ id: 1, secret_ciphertext: keys._internal.encrypt('lookup-site-0001') }] : [];
+        return { rows: row };
+      }
+      if (/FROM devices WHERE device_id/.test(sql)) return { rows: device ? [device] : [] };
+      if (/FROM device_boards/.test(sql)) return { rows: [] };
+      return { rows: [] };
+    };
+  }
+
+  test('listProviders: usable only with an own credential or a platform fallback', async () => {
+    stubDb({ own: ['example'] });
+    const r = res(); await listProviders(req({}), r, assert.ifError);
+    const ex = r.body.providers.find((p) => p.id === 'example');
+    assert.equal(ex.usable, true);
+    assert.equal(ex.can_lookup, true);
+    assert.equal(r.body.default, 'simkura');
+  });
+
+  test('a provider with lookup: claimable device comes back with its capabilities', async () => {
+    stubDb({ own: ['example'] });
+    const r = res();
+    await lookupDevice(req({ device_id: 'example-look-1', provider: 'example' }), r, assert.ifError);
+    // The fake site is named by the secret ('lookup-site-0001'), so its panel is example-look-1.
+    assert.equal(r.body.status, 'claimable');
+    assert.equal(r.body.device.num_doors, 2);
+    assert.ok(r.body.device.capabilities.includes('lock-control'));
+    assert.equal(r.body.device.features['door-position-sensing'], true);
+  });
+
+  test('a device nobody can find is unavailable, with a reason', async () => {
+    stubDb({ own: ['example'] });
+    const r = res();
+    await lookupDevice(req({ device_id: 'ghost-1', provider: 'example' }), r, assert.ifError);
+    assert.equal(r.body.status, 'unavailable');
+    assert.match(r.body.reason, /No such device/);
+  });
+
+  test('no pre-claim lookup and not visible to the account → unverified (may still add)', async () => {
+    stubDb({ own: ['simkura'] });
+    SimkuraClient.prototype.getDevice = async () => { throw Object.assign(new Error('nf'), { response: { status: 404 } }); };
+    const r = res();
+    await lookupDevice(req({ device_id: 'some-unclaimed-id', provider: 'simkura' }), r, assert.ifError);
+    assert.equal(r.code, 200);
+    assert.equal(r.body.status, 'unverified');
+    assert.equal(r.body.device, null);
+    assert.match(r.body.reason, /still add it/);
+  });
+
+  test('already on this company\'s list → added; on another company\'s → unavailable', async () => {
+    stubDb({ own: ['simkura'], device: { company_id: 2 } });
+    let r = res(); await lookupDevice(req({ device_id: 'd1', provider: 'simkura' }), r, assert.ifError);
+    assert.equal(r.body.status, 'added');
+    stubDb({ own: ['simkura'], device: { company_id: 9 } });
+    r = res(); await lookupDevice(req({ device_id: 'd1', provider: 'simkura' }), r, assert.ifError);
+    assert.equal(r.body.status, 'unavailable');
+  });
+
+  test('device_id is required; unknown provider → 400', async () => {
+    stubDb();
+    let r = res(); await lookupDevice(req({}), r, assert.ifError);
+    assert.equal(r.code, 400);
+    r = res(); await lookupDevice(req({ device_id: 'x', provider: 'nope' }), r, assert.ifError);
+    assert.equal(r.code, 400);
+  });
+});

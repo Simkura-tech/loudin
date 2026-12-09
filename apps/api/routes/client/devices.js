@@ -6,7 +6,7 @@ const express = require('express');
 
 const { authenticate } = require('../../middleware/core/auth');
 const { requireAdmin } = require('../../middleware/core/rbac');
-const { list, get, update, listEvents, listCompanyEvents, searchUnclaimed, claimDevice, releaseDevice } = require('../../controllers/access/devices');
+const { list, get, update, listEvents, listCompanyEvents, searchUnclaimed, claimDevice, releaseDevice, listProviders, lookupDevice } = require('../../controllers/access/devices');
 const { sendCommand, pushDevice, clearDevice, getQueue } = require('../../controllers/access/deviceCommands');
 const deviceShifts = require('../../controllers/access/deviceShifts');
 const deviceHolidays = require('../../controllers/access/deviceHolidays');
@@ -26,6 +26,8 @@ router.use(authenticate);
 // Static routes must be registered BEFORE the dynamic /:id patterns so that
 // "unclaimed" / "claim" aren't matched as a hardware id.
 router.get   ('/unclaimed',              requireAdmin, searchUnclaimed);
+router.get   ('/providers',              requireAdmin, listProviders);
+router.get   ('/lookup',                 requireAdmin, lookupDevice);
 router.post  ('/claim',                  requireAdmin, claimDevice);
 router.get   ('/events',                 listCompanyEvents);
 

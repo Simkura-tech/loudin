@@ -123,6 +123,19 @@ for (const h of harnesses) {
       await assert.rejects(a.fleet.claim(ctx, deviceId), (e) => e.status === 409);
     });
 
+    test('fleet.lookup (optional): says whether a device is claimable, and what it is', async (t) => {
+      if (typeof a.fleet.lookup !== 'function') return t.skip('provider has no lookup');
+      const found = await a.fleet.lookup(ctx, deviceId);
+      assert.equal(typeof found.claimable, 'boolean');
+      if (found.facts) {
+        assert.equal(typeof found.facts.device_id, 'string');
+        assert.equal(typeof found.facts.columns, 'object');
+      }
+      const missing = await a.fleet.lookup(ctx, 'nope-nope');
+      assert.equal(missing.claimable, false);
+      assert.equal(typeof missing.reason, 'string'); // never reveals who else holds a device
+    });
+
     test('commands.run → { status: done | queued }', async () => {
       for (const name of ['lock.unlock', 'lock.set-state', 'lock.configure', 'device.reboot']) {
         const r = await a.commands.run(ctx, deviceId, { name, payload: { state: 'locked', latchInterval: 5 } });

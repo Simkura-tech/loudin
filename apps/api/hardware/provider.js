@@ -64,6 +64,12 @@
  * @property {(ctx) => Promise<DeviceFacts[]>} fleet.list     every device this ctx can see
  * @property {(ctx, id: string) => Promise<DeviceFacts>} fleet.get   one device, with live state.
  *           Throw an error with `.status = 404|403` when the ctx cannot see it
+ * @property {(ctx, id: string) => Promise<{claimable: boolean, reason?: string, facts?: DeviceFacts}>} [fleet.lookup]
+ *           optional read-only "find device" BEFORE claiming: whether this account
+ *           could claim `id`, and what the device is. Without it Loudin falls
+ *           back to fleet.get (works for devices the account already holds) and
+ *           otherwise reports the device as unverified — the user may still claim.
+ *           Never reveal who else holds a device
  * @property {(ctx, id: string) => Promise<void>} fleet.claim  take the device into the
  *           ctx's account. Error `.status = 409` when someone else holds it
  * @property {(ctx) => Promise<number>} [fleet.refreshCatalog]  optional: refresh hardware
@@ -113,6 +119,36 @@
  * @property {Object} [descriptor]   the Integrations-page card (see
  *           docs/integrations/adding-an-integration.md); registered for you
  */
+
+/**
+ * ── Capability vocabulary ────────────────────────────────────────────────────
+ *
+ * What a device can do is declared in three tiers on its `devices` row
+ * (columns `capabilities`, `features`, `supported`; plus `card_formats`,
+ * `num_doors`, `power_type`, `connectivity_transport`). The UI gates and
+ * describes features from these ONLY. The names below are Loudin's neutral
+ * vocabulary; the set is additive — an adapter may introduce a name, and an
+ * unknown one is shown with a prettified label until the UI learns it.
+ *
+ *   capabilities (blocks that exist at all)
+ *     lock-control      remote unlock / lock state / lockdown
+ *     credential-store  holds PIN / card credentials on the device
+ *     schedules         shifts, door schedule and holidays
+ *     power             reports power state / battery
+ *     connectivity      reports its network transport and signal
+ *
+ *   features (yes/no flags, true = present)
+ *     door-position-sensing   reports open/closed, not just locked/unlocked
+ *
+ *   supported (allowed values per field, keyed by path)
+ *     doors.reader.technology   prox | smartcard | nfc | ble | multi
+ *     cardFormats               pin | 26-bit | mifare-1k | hid-34 | hid-37 …
+ *
+ * Declare only what the hardware really does — "unknown" must be left out,
+ * never guessed, because a missing capability is shown as unsupported.
+ */
+const CAPABILITIES = ['lock-control', 'credential-store', 'schedules', 'power', 'connectivity'];
+const FEATURES = ['door-position-sensing'];
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
@@ -180,4 +216,4 @@ function list() { return [...adapters.values()]; }
 /** Test hook: forget a provider (never used in production code). */
 function _unregister(id) { adapters.delete(id); }
 
-module.exports = { register, get, has, list, assertAdapter, _unregister, ID_PATTERN };
+module.exports = { register, get, has, list, assertAdapter, _unregister, ID_PATTERN, CAPABILITIES, FEATURES };

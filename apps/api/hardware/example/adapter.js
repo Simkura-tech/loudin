@@ -89,6 +89,25 @@ module.exports = {
         },
       };
     },
+    // Optional pre-claim lookup: what is this device, and could I claim it?
+    async lookup(ctx, id) {
+      const d = site(ctx.secret).devices.get(id);
+      if (!d) return { claimable: false, reason: 'No such device at this site.' };
+      return {
+        claimable: !d.claimed,
+        reason: d.claimed ? 'Already claimed.' : undefined,
+        facts: {
+          device_id: d.id,
+          columns: {
+            device_type: 'example-panel', num_doors: 2, power_type: 'plugin',
+            connectivity_transport: 'ethernet',
+            capabilities: ['lock-control', 'credential-store', 'schedules'],
+            features: { 'door-position-sensing': true },
+            supported: { cardFormats: ['pin', '26-bit'] },
+          },
+        },
+      };
+    },
     async claim(ctx, id) {
       const d = device(ctx, id);
       if (d.claimed) throw Object.assign(new Error('already claimed'), { status: 409 });
