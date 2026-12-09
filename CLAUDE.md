@@ -93,7 +93,7 @@ Loudin/
 Two scheduling patterns coexist:
 
 - **External systemd timers** (`deploy/systemd/`, deploy-independent, `Persistent` catch-up, runnable by hand) — e.g. outbound-webhook delivery retries (`apps/api/scripts/deliver-webhooks.js`, every minute) and nightly maintenance jobs such as processing scheduled company cancellations.
-- **Inline in the API process** (started from `server.js`) — Simkura device discovery and Simkura state sync. These restart with every deploy and would need leader election if the API is ever HA'd.
+- **Inline in the API process** (started from `server.js`) — hardware-provider device discovery, device state sync, and the long-poll event feed (`apps/api/hardware/workers/`). These restart with every deploy and would need leader election if the API is ever HA'd.
 
 If consolidating, prefer moving inline workers out to timers, not the reverse.
 

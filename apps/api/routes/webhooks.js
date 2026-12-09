@@ -504,11 +504,12 @@ router.post('/simkura', async (req, res) => {
  * which go through the same pipeline as Simkura's. (Simkura keeps its own
  * route above — its ack/response contract predates this one.)
  */
-router.post('/:provider', async (req, res) => {
+router.post('/:provider', async (req, res, next) => {
   const providers = require('../hardware');
   const id = req.params.provider;
   const hook = providers.has(id) ? providers.get(id).events?.webhook : null;
-  if (!hook) return res.status(404).json({ error: 'Unknown webhook provider' });
+  // Not ours: let later routers (extensions such as billing's /stripe) answer.
+  if (!hook) return next();
 
   const rawBody = req.body;
   if (!Buffer.isBuffer(rawBody) || !hook.verify(rawBody, req.headers)) {

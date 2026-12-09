@@ -82,6 +82,20 @@ function printSecret(webhook, secret) {
       process.exit(1);
     }
 
+    // A Simkura webhook belongs to ONE account and sees only that account's
+    // devices. This script registers it on the fallback key's account; end
+    // users holding their own keys are different accounts and are NOT covered.
+    try {
+      const { rows } = await require('../database/db').query(
+        `SELECT COUNT(*)::int AS n FROM company_provider_keys WHERE provider = 'simkura' AND revoked_at IS NULL`);
+      if (rows[0].n > 0) {
+        console.warn(`WARNING: ${rows[0].n} end-user account(s) hold their own Simkura key. A webhook registered`);
+        console.warn("with the fallback key will NOT deliver those devices' events. Use the event feed");
+        console.warn('(SIMKURA_EVENTS=feed, the default), which follows every key.');
+        console.warn('');
+      }
+    } catch { /* table missing on an unmigrated DB — nothing to warn about */ }
+
     console.log(`Looking up existing webhooks for URL ${PUBLIC_URL}…`);
     let list;
     try {

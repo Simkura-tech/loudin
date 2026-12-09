@@ -132,6 +132,7 @@ health.
 | Latency | Seconds (20s long-poll) | Immediate |
 | Downtime | Catches up from its cursor (Simkura keeps events 14 days) | Simkura retries, then disables the webhook after 10 consecutive failures |
 | Best for | Forks, installers, development, small deployments | Production with a public endpoint |
+| Per-customer keys | Followed automatically (one loop per key) | **Not covered** — a webhook belongs to one Simkura account; `register-webhook.js` registers it on the fallback key's account only |
 
 ### Event feed (default)
 

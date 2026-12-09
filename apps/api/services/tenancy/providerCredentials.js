@@ -159,6 +159,7 @@ async function revoke(companyId, provider = DEFAULT_PROVIDER) {
 // `${provider}:${companyId}` → { keyId, ctx }. One connection object per
 // account keeps HTTP keep-alive and retry state; dropped on set/revoke.
 const conns = new Map();
+const warnedKeys = new Set();
 const lastTouched = new Map(); // keyId → ms, to throttle last_used_at writes
 const TOUCH_EVERY_MS = 5 * 60 * 1000;
 
@@ -166,6 +167,11 @@ const ckey = (provider, companyId) => `${provider}:${Number(companyId)}`;
 
 function invalidate(companyId, provider = DEFAULT_PROVIDER) {
   conns.delete(ckey(provider, companyId));
+}
+
+/** Drop every cached connection (e.g. the instance URL changed); they rebuild on next use. */
+function invalidateAll() {
+  conns.clear();
 }
 
 function touch(keyId) {
@@ -180,7 +186,16 @@ function ctxFromRow(adapter, companyId, row) {
   const k = ckey(adapter.id, companyId);
   const cached = conns.get(k);
   if (cached && cached.keyId === row.id) return cached.ctx;
-  const ctx = adapter.connect(decrypt(row.secret_ciphertext));
+  let secret;
+  try {
+    secret = decrypt(row.secret_ciphertext);
+  } catch {
+    // Wrong/rotated KEY_ENCRYPTION_SECRET (or JWT_SECRET): the stored secret is unreadable.
+    const err = new Error(`The stored ${adapter.label} ${adapter.credentials.label} for this company can no longer be read. Re-enter it under Settings → Device access.`);
+    err.code = 'COMPANY_KEY_REQUIRED';
+    throw err;
+  }
+  const ctx = adapter.connect(secret);
   conns.set(k, { keyId: row.id, ctx });
   return ctx;
 }
@@ -264,7 +279,10 @@ async function listSources() {
         cursorKey: cursorKey(row.provider, row.company_id),
       });
     } catch (err) {
-      console.error(`[provider-credentials] cannot use ${row.provider} credential for company ${row.company_id}:`, err.message);
+      if (!warnedKeys.has(row.id)) { // once per key, not every reconcile
+        warnedKeys.add(row.id);
+        console.error(`[provider-credentials] cannot use ${row.provider} credential for company ${row.company_id}:`, err.message);
+      }
     }
   }
   if (!required()) {
@@ -286,6 +304,6 @@ function cursorKey(provider, companyId) {
 
 module.exports = {
   DEFAULT_PROVIDER, getActive, setKey, revoke, verify, validate,
-  ctxFor, forDevice, listSources, invalidate, required, cursorKey,
+  ctxFor, forDevice, listSources, invalidate, invalidateAll, required, cursorKey,
   _internal: { encrypt, decrypt },
 };

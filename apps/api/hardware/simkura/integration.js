@@ -204,6 +204,8 @@ module.exports = {
    */
   reconfigure() {
     simkura().client.reconfigure();
+    // Per-account clients snapshot the instance URL too — rebuild them lazily.
+    require('../../services/tenancy/providerCredentials').invalidateAll();
     feedWorker().applyMode();
   },
 };

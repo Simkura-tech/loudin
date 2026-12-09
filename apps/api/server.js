@@ -231,8 +231,9 @@ if (require.main === module) {
       // (SIMKURA_EVENTS env fallback); 'webhook' relies on the inbound
       // receiver instead (scripts/register-webhook.js). Decided here, after
       // the DB overrides are loaded, so a saved mode wins on boot.
-      .then(() => { if (simkuraEventFeedWorker) simkuraEventFeedWorker.applyMode(); })
-      .catch((err) => console.error('[boot] integration settings load failed (env fallback in effect):', err.message));
+      .catch((err) => console.error('[boot] integration settings load failed (env fallback in effect):', err.message))
+      // Whether or not the DB overrides loaded, start events in the mode now in effect.
+      .then(() => { if (simkuraEventFeedWorker) simkuraEventFeedWorker.applyMode(); });
 
     if (simkuraDiscoveryWorker) simkuraDiscoveryWorker.start();
     if (simkuraStateSyncWorker) simkuraStateSyncWorker.start();

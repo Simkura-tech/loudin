@@ -578,3 +578,38 @@ describe('Per-account fleet: sources, discovery, feed cursors', () => {
     }
   });
 });
+
+describe('Review fixes', () => {
+  test('webhook catch-all passes unknown providers on to later routers (e.g. billing /stripe)', async () => {
+    const router = require('../routes/webhooks');
+    const layer = router.stack.find((l) => l.route?.path === '/:provider');
+    const handler = layer.route.stack[0].handle;
+    let nexted = false;
+    await handler({ params: { provider: 'stripe' }, headers: {}, body: Buffer.alloc(0) }, { status() { throw new Error('must not respond'); } }, () => { nexted = true; });
+    assert.equal(nexted, true);
+  });
+
+  test('an unreadable stored secret surfaces as COMPANY_KEY_REQUIRED, not a 500', async () => {
+    const keys = require('../services/tenancy/providerCredentials');
+    const adapter = require('../hardware/simkura/adapter');
+    const realQuery = db.query;
+    db.query = async () => ({ rows: [{ id: 99, secret_ciphertext: 'v1:bm90LXZhbGlk' }] });
+    try {
+      await assert.rejects(keys.ctxFor(adapter, 4242), (e) => e.code === 'COMPANY_KEY_REQUIRED' && /re-enter/i.test(e.message));
+    } finally { db.query = realQuery; }
+  });
+
+  test('invalidateAll drops cached connections so a new instance URL takes effect', async () => {
+    const keys = require('../services/tenancy/providerCredentials');
+    const adapter = require('../hardware/simkura/adapter');
+    const enc = keys._internal.encrypt('sk_live_company_key_12345');
+    const realQuery = db.query;
+    db.query = async () => ({ rows: [{ id: 5, secret_ciphertext: enc }] });
+    try {
+      const a = await keys.ctxFor(adapter, 4243);
+      keys.invalidateAll();
+      const b = await keys.ctxFor(adapter, 4243);
+      assert.notEqual(a, b);
+    } finally { db.query = realQuery; keys.invalidate(4243); }
+  });
+});

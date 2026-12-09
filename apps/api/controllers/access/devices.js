@@ -583,6 +583,11 @@ async function claimDevice(req, res, next) {
         facts = await adapter.fleet.get(ctx, hwId);
       } catch (err) {
         if (err.status !== 403 && err.status !== 404) throw err;
+        // Claim a device into the caller's OWN account only. With no
+        // credential of its own the connection is the platform fallback, and
+        // claiming there would pull a stranger's unclaimed device into the
+        // platform's account.
+        if (!(await credentials.getActive(companyId, adapter.id))) throw err;
         await adapter.fleet.claim(ctx, hwId);
         facts = await adapter.fleet.get(ctx, hwId);
       }

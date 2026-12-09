@@ -90,7 +90,7 @@ function ingest() {
  *   count   — events ingested
  *   hasMore — more were already waiting; call again immediately
  */
-async function pollOnce(source, { wait = WAIT_MS } = {}) {
+async function pollOnce(source, { wait = WAIT_MS, isStale = () => false } = {}) {
   const { adapter, ctx, provider = adapter.id, cursorKey = CURSOR_KEY } = source;
   const stored = await loadCursor(cursorKey);
 
@@ -125,7 +125,8 @@ async function pollOnce(source, { wait = WAIT_MS } = {}) {
     }
   }
 
-  if (page.nextCursor && page.nextCursor !== stored) await saveCursor(page.nextCursor, cursorKey);
+  // A replaced/stopped loop must not overwrite the cursor its successor now owns.
+  if (page.nextCursor && page.nextCursor !== stored && !isStale()) await saveCursor(page.nextCursor, cursorKey);
   return { count, hasMore: page.hasMore === true };
 }
 
@@ -148,7 +149,7 @@ async function sourceLoop(src, ctl, gen) {
   while (alive()) {
     const started = Date.now();
     try {
-      const { count, hasMore } = await pollOnce(src);
+      const { count, hasMore } = await pollOnce(src, { wait: WAIT_MS, isStale: () => !alive() });
       errorDelay = ERROR_MIN_MS;
       lastError = null;
       sourceErrors.delete(src.id);
@@ -173,8 +174,9 @@ async function sourceLoop(src, ctl, gen) {
       errorDelay = Math.min(errorDelay * 2, ERROR_MAX_MS);
     }
   }
-  if (active.get(src.id) === ctl) active.delete(src.id);
-  sourceErrors.delete(src.id);
+  // Only clean up if no replacement loop has taken this id over.
+  if (active.get(src.id) === ctl) { active.delete(src.id); sourceErrors.delete(src.id); }
+  else if (!active.has(src.id)) sourceErrors.delete(src.id);
 }
 
 /**
