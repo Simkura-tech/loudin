@@ -5,6 +5,8 @@ vendor-neutral model (devices, credentials, shifts, holidays, events) to one
 vendor's API. Simkura is the reference provider; others plug in without
 touching controllers, workers or the database.
 
+*The provider interface is experimental until a second real vendor uses it.*
+
 **Adding a provider → [docs/integrations/adding-a-hardware-provider.md](../../../docs/integrations/adding-a-hardware-provider.md).**
 
 ```

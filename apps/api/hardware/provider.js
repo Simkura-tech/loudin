@@ -1,6 +1,10 @@
 'use strict';
 
 /**
+ * EXPERIMENTAL — the contract below has one real implementation (Simkura) and
+ * one in-memory example. Expect it to change when the first second vendor is
+ * integrated; do not build a provider you can't rework yet.
+ *
  * Hardware provider registry — the one place Loudin learns which access-
  * control hardware it can drive.
  *

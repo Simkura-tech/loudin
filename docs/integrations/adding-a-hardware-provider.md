@@ -1,5 +1,9 @@
 # Adding a hardware provider
 
+> **Experimental.** The provider contract has one real implementation (Simkura)
+> plus an in-memory example. It will be revised when a second real vendor is
+> integrated, so expect breaking changes until this notice is removed.
+
 Loudin drives door hardware through **providers**. A provider is one adapter
 file that translates Loudin's vendor-neutral model — devices, doors,
 credentials, shifts, holidays, events — to one vendor's API. Simkura is the
