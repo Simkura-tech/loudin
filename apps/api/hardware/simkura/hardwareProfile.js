@@ -34,9 +34,7 @@
 const POWER_TYPES = new Set(['battery', 'plugin']);
 const TRANSPORTS  = new Set(['cellular', 'wifi', 'ethernet']);
 
-/** Columns whose values are JSON — must be stringified for node-postgres
- *  (it would otherwise send a JS array as a Postgres array literal). */
-const JSONB_COLUMNS = new Set(['capabilities', 'features', 'supported', 'card_formats']);
+const { JSONB_COLUMNS, bindValue } = require('../columns');
 
 function cleanString(v, max = 64) {
   if (typeof v !== 'string') return null;
@@ -104,11 +102,6 @@ function profileFromResource(resource) {
   }
 
   return out;
-}
-
-/** Value to bind for a column — JSON tiers stringified, everything else as-is. */
-function bindValue(col, value) {
-  return JSONB_COLUMNS.has(col) && value != null ? JSON.stringify(value) : value;
 }
 
 module.exports = { profileFromResource, bindValue, JSONB_COLUMNS };

@@ -1,5 +1,9 @@
 # Simkura Device Integration
 
+> Simkura is one **hardware provider** among several possible; this page covers
+> the Simkura adapter. How providers plug in is in
+> [Adding a hardware provider](./adding-a-hardware-provider.md).
+
 How Loudin talks to [Simkura](https://simkura.com) lock hardware. All device
 traffic flows through Simkura's cloud REST API — Loudin never speaks MQTT or
 connects to a device directly. Three channels:
@@ -61,7 +65,7 @@ key never reaches another customer's doors.
 - The key is **verified against Simkura before it is saved**, stored
   **encrypted** (AES-256-GCM, key derived from `KEY_ENCRYPTION_SECRET`), shown
   only as its last four characters, and never returned by any endpoint.
-  Replacing a key revokes the old one (soft revoke, `company_simkura_keys`,
+  Replacing a key revokes the old one (soft revoke, `company_provider_keys`,
   migration 095); saves and revokes are audit-logged.
 - A company with no key uses the platform key. Set
   `SIMKURA_REQUIRE_COMPANY_KEYS=true` to refuse (HTTP 409) instead.
@@ -131,7 +135,7 @@ health.
 
 ### Event feed (default)
 
-`hardware/simkura/eventFeedWorker.js` long-polls `GET /api/v2/events` and
+`hardware/workers/eventFeedWorker.js` long-polls `GET /api/v2/events` and
 persists its cursor in `platform_config` (`simkura_event_cursor`) **after** each
 page is processed (at-least-once; ingest is idempotent). A fresh install starts
 from "now" and does not replay history. A cursor older than the retention
@@ -303,7 +307,7 @@ never re-sent (firmware has no upsert).
 
 Junction rows carry a three-stage sync trail: `applied_at` (recorded in
 Loudin) → `submitted_at` (accepted by Simkura — the row also stores the
-`cmd_…` id from the 202 as `simkura_command_id`) → `synced_at` (delivered to
+`cmd_…` id from the 202 as `command_ref`) → `synced_at` (delivered to
 the device: the `command.sent` / `command.acked` event whose `data.commandRef` matches that
 id, or the state-sync reconcile seeing the record reach `sent` or `acked`). A `failed`
 / `expired` command clears `submitted_at` so the next push re-sends the row;

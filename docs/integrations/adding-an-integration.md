@@ -6,6 +6,11 @@ gateways, …) whose connection settings a platform admin can view, override,
 and test from the UI — with the server's env vars as the always-working
 fallback.
 
+> Adding a new kind of door hardware (a panel from another vendor)? That is a
+> different, larger extension point — see
+> [Adding a hardware provider](./adding-a-hardware-provider.md). This page covers
+> only the settings card.
+
 Adding one takes **one descriptor module and one registry line**. Everything
 else — storage, env fallback, secret masking, the admin UI card, the REST
 endpoints, audit logging — is generic and comes for free.

@@ -121,8 +121,8 @@ async function list(req, res, next) {
                 c.created_at, c.updated_at,
                 (SELECT COUNT(*)::int FROM users   u WHERE u.company_id = c.id AND u.deleted_at IS NULL) AS user_count,
                 (SELECT COUNT(*)::int FROM devices d WHERE d.company_id = c.id AND d.deleted_at IS NULL) AS device_count,
-                (SELECT k.key_last4 FROM company_simkura_keys k
-                  WHERE k.company_id = c.id AND k.revoked_at IS NULL) AS simkura_key_last4
+                (SELECT k.secret_last4 FROM company_provider_keys k
+                  WHERE k.company_id = c.id AND k.provider = 'simkura' AND k.revoked_at IS NULL) AS simkura_key_last4
            FROM companies c
       LEFT JOIN companies p ON p.id = c.parent_company_id AND p.deleted_at IS NULL
           WHERE ${where}

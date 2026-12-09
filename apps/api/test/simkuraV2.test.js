@@ -17,7 +17,7 @@ const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 
 const { normalizeSpine, upstreamErrorMessage } = require('../hardware/simkura/simkuraClient');
-const { fieldsFromState } = require('../hardware/simkura/stateSyncWorker');
+const { fieldsFromState } = require('../hardware/simkura/deviceState');
 const { profileFromResource, bindValue } = require('../hardware/simkura/hardwareProfile');
 const { rowsFromCatalog, resolveBoard, publicBoard } = require('../hardware/simkura/boardCatalog');
 

@@ -19,7 +19,7 @@ const {
   SimkuraClient, normalizeSpine, normalizeStatus, normalizeApiUrl,
 } = require('../hardware/simkura/simkuraClient');
 const config = require('../hardware/simkura/config/simkuraConfig');
-const { fieldsFromState } = require('../hardware/simkura/stateSyncWorker');
+const { fieldsFromState } = require('../hardware/simkura/deviceState');
 
 /** A client whose HTTP layer records requests and answers with `reply`. */
 function recorder(reply = { data: {} }) {
@@ -185,7 +185,7 @@ describe('Simkura — event feed client', () => {
 });
 
 describe('Simkura — event feed worker', () => {
-  const worker = require('../hardware/simkura/eventFeedWorker');
+  const worker = require('../hardware/workers/eventFeedWorker');
   const ingest = require('../routes/webhooks')._internal;
   let realQuery, realInsert, store, inserted;
 
@@ -201,8 +201,10 @@ describe('Simkura — event feed worker', () => {
   });
   afterEach(() => { db.query = realQuery; ingest.insertEvent = realInsert; });
 
+  const simkuraAdapter = require('../hardware/simkura/adapter');
   const feed = (...replies) => ({
-    getEvents: async (args) => { feed.calls.push(args); const r = replies.shift(); if (r instanceof Error) throw r; return r; },
+    adapter: simkuraAdapter, provider: 'simkura', cursorKey: worker.CURSOR_KEY,
+    ctx: { getEvents: async (args) => { feed.calls.push(args); const r = replies.shift(); if (r instanceof Error) throw r; return r; } },
   });
   feed.calls = [];
   beforeEach(() => { feed.calls = []; });
@@ -263,15 +265,17 @@ describe('Simkura — event feed worker', () => {
   });
 });
 
-describe('Per-company Simkura keys', () => {
-  const keys = require('../services/tenancy/simkuraKeys');
+describe('Per-account provider credentials', () => {
+  const keys = require('../services/tenancy/providerCredentials');
   const { encrypt, decrypt } = keys._internal;
   let realQuery;
   const PLATFORM = require('../hardware/simkura').client;
+  const adapter = require('../hardware/simkura/adapter');
 
-  beforeEach(() => { realQuery = db.query; });
+  let realAvail;
+  beforeEach(() => { realQuery = db.query; realAvail = PLATFORM.isAvailable; PLATFORM.isAvailable = () => true; });
   afterEach(() => {
-    db.query = realQuery;
+    db.query = realQuery; PLATFORM.isAvailable = realAvail;
     delete process.env.SIMKURA_REQUIRE_COMPANY_KEYS;
     keys.invalidate(7);
   });
@@ -288,24 +292,24 @@ describe('Per-company Simkura keys', () => {
 
   test('no key row → the platform client', async () => {
     db.query = async () => ({ rows: [] });
-    assert.equal(await keys.clientFor(7), PLATFORM);
+    assert.equal(await keys.ctxFor(adapter, 7), PLATFORM);
   });
 
   test('unclaimed device (no company) → the platform client without a lookup', async () => {
     db.query = async () => { throw new Error('should not query'); };
-    assert.equal(await keys.clientFor(null), PLATFORM);
+    assert.equal(await keys.ctxFor(adapter, null), PLATFORM);
   });
 
   test('a key row → a dedicated client built with the decrypted key, cached', async () => {
     let selects = 0;
     db.query = async (sql) => {
-      if (/SELECT id, key_ciphertext/i.test(sql)) { selects += 1; return { rows: [{ id: 3, key_ciphertext: encrypt('sk_live_company_key_12345') }] }; }
+      if (/SELECT id, secret_ciphertext/i.test(sql)) { selects += 1; return { rows: [{ id: 3, secret_ciphertext: encrypt('sk_live_company_key_12345') }] }; }
       return { rows: [] }; // last_used_at touch
     };
-    const c1 = await keys.clientFor(7);
-    const c2 = await keys.clientFor(7);
+    const c1 = await keys.ctxFor(adapter, 7);
+    const c2 = await keys.ctxFor(adapter, 7);
     assert.notEqual(c1, PLATFORM);
-    assert.equal(c1.apiKey, 'sk_live_company_key_12345');
+    assert.equal(c1.apiKey, 'sk_live_company_key_12345'); // adapter.connect() built it from the decrypted secret
     assert.equal(c1, c2);
     assert.equal(selects, 1);
   });
@@ -313,9 +317,9 @@ describe('Per-company Simkura keys', () => {
   test('SIMKURA_REQUIRE_COMPANY_KEYS=true refuses a company with no key', async () => {
     process.env.SIMKURA_REQUIRE_COMPANY_KEYS = 'true';
     db.query = async () => ({ rows: [] });
-    await assert.rejects(keys.clientFor(7), (err) => err.code === 'COMPANY_KEY_REQUIRED');
+    await assert.rejects(keys.ctxFor(adapter, 7), (err) => err.code === 'COMPANY_KEY_REQUIRED');
     // ...but a pool device with no company is still the platform's.
-    assert.equal(await keys.clientFor(null), PLATFORM);
+    assert.equal(await keys.ctxFor(adapter, null), PLATFORM);
   });
 
   test('setKey rejects malformed keys before touching the database', async () => {
@@ -326,7 +330,7 @@ describe('Per-company Simkura keys', () => {
 });
 
 describe('Workspace Simkura key controller', () => {
-  const keys = require('../services/tenancy/simkuraKeys');
+  const keys = require('../services/tenancy/providerCredentials');
   const ctl = require('../controllers/tenancy/simkuraKey');
   let realVerify, realGet;
 
@@ -447,7 +451,7 @@ describe('Simkura integration descriptor', () => {
 });
 
 describe('Accounts: platform admin assigns an end user\'s key', () => {
-  const keys = require('../services/tenancy/simkuraKeys');
+  const keys = require('../services/tenancy/providerCredentials');
   const { admin } = require('../controllers/tenancy/simkuraKey');
   let realQuery, realVerify, realSet, realGet;
 
@@ -500,9 +504,9 @@ describe('Accounts: platform admin assigns an end user\'s key', () => {
 });
 
 describe('Per-account fleet: sources, discovery, feed cursors', () => {
-  const keys = require('../services/tenancy/simkuraKeys');
+  const keys = require('../services/tenancy/providerCredentials');
   const hardware = require('../hardware/simkura');
-  const worker = require('../hardware/simkura/eventFeedWorker');
+  const worker = require('../hardware/workers/eventFeedWorker');
   let realQuery, realAvail, realReq;
 
   beforeEach(() => { realQuery = db.query; realAvail = hardware.client.isAvailable; realReq = hardware.config.requireCompanyKeys; });
@@ -514,16 +518,18 @@ describe('Per-account fleet: sources, discovery, feed cursors', () => {
 
   test('listSources: one per company key, platform key last, dropped in strict mode', async () => {
     const enc = keys._internal.encrypt('sk_live_company_seven_key');
-    db.query = async () => ({ rows: [{ id: 1, company_id: 7, key_ciphertext: enc }] });
+    db.query = async () => ({ rows: [{ id: 1, provider: 'simkura', company_id: 7, secret_ciphertext: enc }] });
     hardware.client.isAvailable = () => true;
     strict(false);
     let src = await keys.listSources();
-    assert.deepEqual(src.map((s) => [s.id, s.companyId]), [['company:7', 7], ['platform', null]]);
-    assert.notEqual(src[0].client, hardware.client);
+    assert.deepEqual(src.map((s) => [s.id, s.companyId]), [['simkura/company:7', 7], ['simkura/platform', null]]);
+    assert.notEqual(src[0].ctx, hardware.client);
+    assert.equal(src[0].cursorKey, 'simkura_event_cursor:7');
+    assert.equal(src[1].cursorKey, 'simkura_event_cursor');
 
     strict(true);
     src = await keys.listSources();
-    assert.deepEqual(src.map((s) => s.id), ['company:7']);
+    assert.deepEqual(src.map((s) => s.id), ['simkura/company:7']);
     keys.invalidate(7);
   });
 
@@ -534,18 +540,19 @@ describe('Per-account fleet: sources, discovery, feed cursors', () => {
       return { rows: [] };
     };
     const page = { events: [], nextCursor: 'c-9', hasMore: false };
-    const client = { getEvents: async () => page };
-    await worker.pollOnce(client, { wait: 0, cursorKey: `${worker.CURSOR_KEY}:7` });
+    const source = { adapter: require('../hardware/simkura/adapter'), provider: 'simkura',
+      cursorKey: `${worker.CURSOR_KEY}:7`, ctx: { getEvents: async () => page } };
+    await worker.pollOnce(source, { wait: 0 });
     assert.deepEqual(Object.keys(saved), [`${worker.CURSOR_KEY}:7`]);
   });
 
   test('discovery adopts a device for the company whose key listed it', async () => {
-    const disc = require('../hardware/simkura/deviceDiscoveryWorker');
+    const disc = require('../hardware/workers/discoveryWorker');
     const enc = keys._internal.encrypt('sk_live_company_seven_key');
     const calls = [];
     db.query = async (sql, params) => {
       calls.push({ sql, params });
-      if (/FROM company_simkura_keys/.test(sql)) return { rows: [{ id: 1, company_id: 7, key_ciphertext: enc }] };
+      if (/FROM company_provider_keys/.test(sql)) return { rows: [{ id: 1, provider: 'simkura', company_id: 7, secret_ciphertext: enc }] };
       if (/INSERT INTO devices/.test(sql)) return { rowCount: 0, rows: [] };
       return { rows: [], rowCount: 1 };
     };

@@ -292,7 +292,7 @@ describe('Simkura webhooks — receiver', () => {
    *  so the test can put them back. */
   async function pushedJunction() {
     const { rows: [j] } = await query(
-      `SELECT dc.id, dc.submitted_at, dc.synced_at, dc.simkura_command_id
+      `SELECT dc.id, dc.submitted_at, dc.synced_at, dc.command_ref
          FROM device_credentials dc
          JOIN devices d ON d.id = dc.device_id
         WHERE d.device_id = $1 AND dc.deleted_at IS NULL
@@ -302,14 +302,14 @@ describe('Simkura webhooks — receiver', () => {
   }
   const stampSubmitted = (id, ref) => query(
     `UPDATE device_credentials
-        SET submitted_at = NOW(), synced_at = NULL, simkura_command_id = $2
+        SET submitted_at = NOW(), synced_at = NULL, command_ref = $2
       WHERE id = $1`, [id, ref]);
   const junctionRow = async (id) => (await query(
-    `SELECT submitted_at, synced_at, simkura_command_id FROM device_credentials WHERE id = $1`, [id])).rows[0];
+    `SELECT submitted_at, synced_at, command_ref FROM device_credentials WHERE id = $1`, [id])).rows[0];
   const restore = (j) => query(
     `UPDATE device_credentials
-        SET submitted_at = $2, synced_at = $3, simkura_command_id = $4
-      WHERE id = $1`, [j.id, j.submitted_at, j.synced_at, j.simkura_command_id]);
+        SET submitted_at = $2, synced_at = $3, command_ref = $4
+      WHERE id = $1`, [j.id, j.submitted_at, j.synced_at, j.command_ref]);
 
   test('command.sent with a matching commandRef stamps synced_at; command.failed rolls the row back', async () => {
     const j = await pushedJunction();
@@ -337,7 +337,7 @@ describe('Simkura webhooks — receiver', () => {
         data: { commandId: 1234, commandType: 'bwCred', operation: 'credentials.add', commandRef: ref } });
       const sent = await junctionRow(j.id);
       assert.ok(sent.synced_at, 'matching commandRef stamps synced_at');
-      assert.equal(sent.simkura_command_id, ref, 'the id is kept for the audit trail');
+      assert.equal(sent.command_ref, ref, 'the id is kept for the audit trail');
 
       // A later failure on a fresh submission → back to "pending add".
       const ref2 = `${ref}_retry`;
@@ -347,7 +347,7 @@ describe('Simkura webhooks — receiver', () => {
       const failed = await junctionRow(j.id);
       assert.equal(failed.submitted_at, null);
       assert.equal(failed.synced_at, null);
-      assert.equal(failed.simkura_command_id, null);
+      assert.equal(failed.command_ref, null);
     } finally {
       await restore(j);
     }
@@ -372,7 +372,7 @@ describe('Simkura webhooks — receiver', () => {
       const expired = await junctionRow(j.id);
       assert.equal(expired.submitted_at, null);
       assert.equal(expired.synced_at, null);
-      assert.equal(expired.simkura_command_id, null);
+      assert.equal(expired.command_ref, null);
     } finally {
       await restore(j);
     }
@@ -380,18 +380,19 @@ describe('Simkura webhooks — receiver', () => {
 
   test('reconcile resolves outstanding command ids against the v2 command records', async () => {
     const { reconcile } = require('../services/access/commandAck');
+    const simkuraAdapter = require('../hardware/simkura/adapter');
     const j = await pushedJunction();
     const notFound = () => { throw Object.assign(new Error('not found'), { response: { status: 404 } }); };
     try {
       // Nothing outstanding → no upstream call at all.
-      await query(`UPDATE device_credentials SET submitted_at = NULL, synced_at = NULL, simkura_command_id = NULL WHERE id = $1`, [j.id]);
-      const idle = await reconcile(hwId, { listCommands: async () => { throw new Error('must not be called'); } });
+      await query(`UPDATE device_credentials SET submitted_at = NULL, synced_at = NULL, command_ref = NULL WHERE id = $1`, [j.id]);
+      const idle = await reconcile(hwId, simkuraAdapter, { listCommands: async () => { throw new Error('must not be called'); } });
       assert.deepEqual(idle, { pending: 0, sent: 0, failed: 0 });
 
       // Record on the first history page as 'sent' → delivered.
       const ref = `cmd_test_${Date.now()}`;
       await stampSubmitted(j.id, ref);
-      const r1 = await reconcile(hwId, {
+      const r1 = await reconcile(hwId, simkuraAdapter, {
         listCommands: async () => [{ id: 'cmd_someone_else', status: 'sent' }, { id: ref, status: 'sent' }],
         getCommand:   async () => notFound(),
       });
@@ -400,12 +401,12 @@ describe('Simkura webhooks — receiver', () => {
 
       // Still in flight → left alone.
       await stampSubmitted(j.id, ref);
-      const r2 = await reconcile(hwId, { listCommands: async () => [{ id: ref, status: 'queued' }], getCommand: async () => notFound() });
+      const r2 = await reconcile(hwId, simkuraAdapter, { listCommands: async () => [{ id: ref, status: 'queued' }], getCommand: async () => notFound() });
       assert.deepEqual(r2, { pending: 1, sent: 0, failed: 0 });
       assert.equal((await junctionRow(j.id)).synced_at, null);
 
       // Not on the page, individual lookup says expired → rolled back for re-send.
-      const r3 = await reconcile(hwId, {
+      const r3 = await reconcile(hwId, simkuraAdapter, {
         listCommands: async () => [],
         getCommand:   async (_hw, id) => ({ id, status: 'expired' }),
       });
@@ -414,7 +415,7 @@ describe('Simkura webhooks — receiver', () => {
 
       // Unknown upstream (404) → untouched, never re-sent on a guess.
       await stampSubmitted(j.id, ref);
-      const r4 = await reconcile(hwId, { listCommands: async () => [], getCommand: async () => notFound() });
+      const r4 = await reconcile(hwId, simkuraAdapter, { listCommands: async () => [], getCommand: async () => notFound() });
       assert.deepEqual(r4, { pending: 1, sent: 0, failed: 0 });
       assert.ok((await junctionRow(j.id)).submitted_at);
     } finally {

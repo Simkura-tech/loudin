@@ -13,23 +13,36 @@
 
 const { query } = require('../../database/db');
 const { recordAudit } = require('../../services/platform/audit');
-const { upstreamErrorMessage } = require('../../hardware/simkura');
-const { profileFromResource, bindValue } = require('../../hardware/simkura/hardwareProfile');
+const providers = require('../../hardware');
+const { PROFILE_COLUMNS, bindValue } = require('../../hardware/columns');
 const boardCatalog = require('../../hardware/simkura/boardCatalog');
 const events = require('../../integrations/events');
-const simkuraKeys = require('../../services/tenancy/simkuraKeys');
+const credentials = require('../../services/tenancy/providerCredentials');
+
+/** Human-readable text for a failed provider call (adapters set err.userMessage). */
+const upstreamErrorMessage = (err) => err?.userMessage || err?.message || 'Hardware provider request failed';
 
 /**
- * The caller's own Simkura client (its key, or the platform fallback).
- * Answers 409 and returns null when the platform requires a key per company
- * and this one has none.
+ * The hardware provider named by the request (`provider`, default Simkura)
+ * connected as the caller's company: its own credential, or the provider's
+ * platform fallback. Answers 400 / 409 / 503 and resolves null when it can't.
  */
-async function callerClient(res, companyId) {
+async function callerConnection(res, requested, companyId) {
+  const id = requested || credentials.DEFAULT_PROVIDER;
+  if (typeof id !== 'string' || !providers.has(id)) {
+    res.status(400).json({ error: 'Bad Request', message: `Unknown hardware provider "${id}"` });
+    return null;
+  }
+  const adapter = providers.get(id);
   try {
-    return await simkuraKeys.clientFor(companyId);
+    return { adapter, ctx: await credentials.ctxFor(adapter, companyId) };
   } catch (err) {
     if (err.code === 'COMPANY_KEY_REQUIRED') {
       res.status(409).json({ error: 'Conflict', message: err.message });
+      return null;
+    }
+    if (err.code === 'PROVIDER_NOT_CONFIGURED') {
+      res.status(503).json({ error: 'Service Unavailable', message: err.message });
       return null;
     }
     throw err;
@@ -243,9 +256,14 @@ async function get(req, res, next) {
     // load or poll. The response below still serves the cached row — waiting
     // on Simkura here would add up to 10s to every page view.
     if (!rows[0].deleted_at) {
-      const stateSync = require('../../hardware/simkura/stateSyncWorker');
-      stateSync.refreshDevice(rows[0].device_id).catch((err) =>
-        console.error('[devices.get] state refresh failed for', rows[0].device_id, '—', err.message));
+      const stateSync = require('../../hardware/workers/stateSyncWorker');
+      credentials.forDevice(rows[0])
+        .then(({ adapter, ctx }) => stateSync.refreshDevice(rows[0].device_id, adapter, ctx))
+        .catch((err) => {
+          if (err.code !== 'COMPANY_KEY_REQUIRED' && err.code !== 'PROVIDER_NOT_CONFIGURED') {
+            console.error('[devices.get] state refresh failed for', rows[0].device_id, '—', err.message);
+          }
+        });
     }
 
     // Pull both junctions' sync counts in one round trip. Three states:
@@ -471,21 +489,21 @@ async function searchUnclaimed(req, res, next) {
     }
     const suffix = rawSuffix.slice(-6).toLowerCase();
 
-    // Searches with the caller's own key: it lists the devices Simkura holds
-    // for this company, never anyone else's.
-    const simkura = await callerClient(res, req.user.company_id);
-    if (!simkura) return;
-    if (!simkura.isAvailable()) {
-      return res.status(503).json({
-        error: 'Service Unavailable',
-        message: 'Simkura client is not configured',
-      });
-    }
+    // Searches with the caller's own credential: it lists the devices the
+    // provider holds for this company, never anyone else's.
+    const conn = await callerConnection(res, req.query.provider, req.user.company_id);
+    if (!conn) return;
 
     let simkuraDevices;
     try {
-      const r = await simkura.getDevices();
-      simkuraDevices = Array.isArray(r?.devices) ? r.devices : [];
+      const facts = await conn.adapter.fleet.list(conn.ctx);
+      simkuraDevices = facts.map((f) => ({
+        device_id: f.device_id,
+        device_type: f.columns.device_type,
+        firmware_version: f.columns.firmware_version,
+        status: f.columns.status,
+        last_seen: f.columns.last_seen,
+      }));
     } catch (err) {
       return res.status(502).json({
         error: 'Upstream error',
@@ -508,7 +526,7 @@ async function searchUnclaimed(req, res, next) {
       if (!hwId.toLowerCase().endsWith(suffix)) continue;
       matches.push({
         device_id:        hwId,
-        device_type:      s.device_type || 'sb6',
+        device_type:      s.device_type || 'unknown',
         firmware_version: s.firmware_version || null,
         status:           s.status || 'unknown',
         last_seen:        s.last_seen || null,
@@ -551,41 +569,34 @@ async function claimDevice(req, res, next) {
       [companyId]
     );
 
-    const simkura = await callerClient(res, companyId);
-    if (!simkura) return;
-    if (!simkura.isAvailable()) {
-      return res.status(503).json({
-        error: 'Service Unavailable',
-        message: 'Simkura client is not configured',
-      });
-    }
+    const conn = await callerConnection(res, req.body?.provider, companyId);
+    if (!conn) return;
+    const { adapter, ctx } = conn;
 
-    // Confirm the device exists in Simkura and pull metadata for our row.
-    // The caller's key reaches only its own account's devices, so a device
-    // not yet in that account answers 403/404: claim it into the account
-    // (POST /v2/devices/:id/claim) and read it again. Another account
-    // already holding it is a 409.
-    let simkuraDevice;
+    // Confirm the device exists at the provider and pull its facts for our
+    // row. The caller's credential reaches only its own account's devices,
+    // so a device not yet in that account answers 403/404: claim it into the
+    // account and read it again. Another account already holding it is a 409.
+    let facts;
     try {
       try {
-        simkuraDevice = await simkura.getDevice(hwId);
+        facts = await adapter.fleet.get(ctx, hwId);
       } catch (err) {
-        const st = err.response?.status;
-        if (st !== 403 && st !== 404) throw err;
-        await simkura.claimDevice(hwId);
-        simkuraDevice = await simkura.getDevice(hwId);
+        if (err.status !== 403 && err.status !== 404) throw err;
+        await adapter.fleet.claim(ctx, hwId);
+        facts = await adapter.fleet.get(ctx, hwId);
       }
     } catch (err) {
-      if (err.response?.status === 409) {
+      if (err.status === 409) {
         return res.status(409).json({
           error: 'Conflict',
           message: 'That device is already registered to another account.',
         });
       }
-      if (err.response?.status === 404 || err.response?.status === 403) {
+      if (err.status === 404 || err.status === 403) {
         return res.status(404).json({
           error: 'Not Found',
-          message: 'Device not found in Simkura — cannot be claimed',
+          message: `Device not found at ${adapter.label} — cannot be claimed`,
         });
       }
       return res.status(502).json({
@@ -594,15 +605,14 @@ async function claimDevice(req, res, next) {
       });
     }
 
-    // v2 resource: board/firmware live under `device`. The hardware profile
-    // (manufacturer, revision, doors, capability tiers — migration 085) is
-    // written on claim too, so a freshly claimed device is gateable before
-    // the state-sync worker's next pass.
-    const profile         = profileFromResource(simkuraDevice);
-    const deviceType      = profile.device_type ?? 'sb6';
-    const firmwareVersion = simkuraDevice?.device?.firmware || null;
-    const profileCols     = Object.keys(profile).filter((c) => c !== 'device_type');
-    const profileVals     = profileCols.map((c) => bindValue(c, profile[c]));
+    // The hardware profile (manufacturer, revision, doors, capability tiers
+    // — migration 085) is written on claim too, so a freshly claimed device
+    // is gateable before the state-sync worker's next pass.
+    const columns         = facts.columns ?? {};
+    const deviceType      = columns.device_type ?? 'unknown';
+    const firmwareVersion = columns.firmware_version || null;
+    const profileCols     = PROFILE_COLUMNS.filter((c) => columns[c] !== undefined);
+    const profileVals     = profileCols.map((c) => bindValue(c, columns[c]));
 
     // Check current claim state. UPDATE the existing row when it's in our
     // pool with company_id NULL; reject when it's already claimed; INSERT
@@ -623,7 +633,7 @@ async function claimDevice(req, res, next) {
 
     let row;
     if (existing[0]) {
-      const base = [existing[0].id, companyId, name, deviceType, firmwareVersion, userId];
+      const base = [existing[0].id, companyId, name, deviceType, firmwareVersion, userId, adapter.id];
       const profileSets = profileCols.map((c, i) => `${c} = $${base.length + i + 1}`);
       const { rows } = await query(
         `UPDATE devices
@@ -632,6 +642,7 @@ async function claimDevice(req, res, next) {
                 device_type = COALESCE(NULLIF(device_type, ''), $4),
                 firmware_version = COALESCE(firmware_version, $5),
                 assigned_by = $6,
+                provider    = $7,
                 assigned_at = NOW(),
                 updated_at  = NOW()
                 ${profileSets.map((s) => `, ${s}`).join('')}
@@ -641,14 +652,14 @@ async function claimDevice(req, res, next) {
       );
       row = rows[0];
     } else {
-      const base = [companyId, hwId, deviceType, firmwareVersion, name, userId];
+      const base = [companyId, hwId, deviceType, firmwareVersion, name, userId, adapter.id];
       const profilePlaceholders = profileCols.map((_, i) => `$${base.length + i + 1}`);
       const { rows } = await query(
         `INSERT INTO devices
            (company_id, device_id, device_type, firmware_version, device_name,
-            status, door_state, power_mode, assigned_by, assigned_at
+            status, door_state, power_mode, assigned_by, assigned_at, provider
             ${profileCols.map((c) => `, ${c}`).join('')})
-         VALUES ($1, $2, $3, $4, $5, 'offline', 'unknown', 'active', $6, NOW()
+         VALUES ($1, $2, $3, $4, $5, 'offline', 'unknown', 'active', $6, NOW(), $7
             ${profilePlaceholders.map((p) => `, ${p}`).join('')})
          RETURNING *`,
         [...base, ...profileVals]

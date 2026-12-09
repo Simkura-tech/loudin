@@ -58,7 +58,11 @@ app.use(morgan(isProduction ? 'combined' : 'dev'));
 // Webhook endpoints need raw body for HMAC verification — register the
 // raw parser BEFORE express.json() so the Simkura receiver gets the exact
 // bytes Simkura signed (see routes/webhooks.js).
-app.use('/api/webhooks/simkura', express.raw({ type: 'application/json' }));
+// Every hardware provider that pushes events by webhook gets the same (its
+// adapter verifies the signature — hardware/provider.js).
+for (const adapter of require('./hardware').list()) {
+  if (adapter.events?.webhook) app.use(`/api/webhooks/${adapter.id}`, express.raw({ type: 'application/json' }));
+}
 
 // Extensions with their own signed webhooks register raw parsers here too.
 extensions.preBody(app, express);
@@ -179,9 +183,9 @@ app.use((err, req, res, _next) => {
 
 let socketManager, simkuraDiscoveryWorker, simkuraStateSyncWorker, simkuraEventFeedWorker;
 try {
-  simkuraDiscoveryWorker  = require('./hardware/simkura/deviceDiscoveryWorker');
-  simkuraStateSyncWorker  = require('./hardware/simkura/stateSyncWorker');
-  simkuraEventFeedWorker  = require('./hardware/simkura/eventFeedWorker');
+  simkuraDiscoveryWorker  = require('./hardware/workers/discoveryWorker');
+  simkuraStateSyncWorker  = require('./hardware/workers/stateSyncWorker');
+  simkuraEventFeedWorker  = require('./hardware/workers/eventFeedWorker');
   socketManager = require('./services/websocket/socketManager');
 } catch (err) {
   console.error('Warning: failed to load some services:', err.message);

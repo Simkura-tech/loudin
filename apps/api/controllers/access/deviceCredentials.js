@@ -140,7 +140,7 @@ async function list(req, res, next) {
 // step. Otherwise we INSERT. 409 if the row is already active.
 //
 // Reviving must ONLY clear deleted_at. The sync stamps (applied_at /
-// submitted_at / synced_at / simkura_command_id) describe what the lock
+// submitted_at / synced_at / command_ref) describe what the lock
 // already holds, and the removal was never sent — so the row is still in
 // sync (or still awaiting its original delivery) and nothing needs pushing.
 // Resetting the stamps would make the next push re-send credentials.add,

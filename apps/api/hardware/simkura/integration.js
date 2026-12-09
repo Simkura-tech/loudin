@@ -20,7 +20,7 @@ function simkura() {
 }
 
 function feedWorker() {
-  return require('./eventFeedWorker');
+  return require('../workers/eventFeedWorker');
 }
 
 function setting(field) {

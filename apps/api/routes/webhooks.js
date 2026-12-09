@@ -497,5 +497,39 @@ router.post('/simkura', async (req, res) => {
   });
 });
 
+/**
+ * Generic receiver for any hardware provider that pushes events by webhook:
+ * POST /api/webhooks/<provider id>. The adapter (hardware/provider.js →
+ * events.webhook) verifies the delivery and turns it into normalized events,
+ * which go through the same pipeline as Simkura's. (Simkura keeps its own
+ * route above — its ack/response contract predates this one.)
+ */
+router.post('/:provider', async (req, res) => {
+  const providers = require('../hardware');
+  const id = req.params.provider;
+  const hook = providers.has(id) ? providers.get(id).events?.webhook : null;
+  if (!hook) return res.status(404).json({ error: 'Unknown webhook provider' });
+
+  const rawBody = req.body;
+  if (!Buffer.isBuffer(rawBody) || !hook.verify(rawBody, req.headers)) {
+    return res.status(401).json({ error: 'Invalid signature' });
+  }
+
+  let events;
+  try {
+    events = hook.parse(rawBody, req.headers);
+  } catch {
+    return res.status(400).json({ error: 'Invalid payload' });
+  }
+
+  res.status(200).json({ received: true });
+  for (const e of events) {
+    if (!e?.event_type) continue;
+    // Event ids are only unique within a provider — namespace them.
+    const event = e.event_id == null ? e : { ...e, event_id: `${id}:${e.event_id}` };
+    insertEvent(event).catch((err) => console.error(`[webhooks/${id}] insert failed:`, err));
+  }
+});
+
 module.exports = router;
 module.exports._internal = { insertEvent, applyEventToDeviceState, eventSeverity, verifySignature, normalizeEvent }; // for tests

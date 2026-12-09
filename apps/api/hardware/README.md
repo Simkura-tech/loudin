@@ -1,18 +1,32 @@
 # Hardware
 
-Device/lock hardware integrations. Simkura is the supported hardware platform —
-all MQTT and device traffic goes through Simkura Core; Loudin never talks to
-devices directly.
+Loudin drives door hardware through **providers** — adapters that translate its
+vendor-neutral model (devices, credentials, shifts, holidays, events) to one
+vendor's API. Simkura is the reference provider; others plug in without
+touching controllers, workers or the database.
+
+**Adding a provider → [docs/integrations/adding-a-hardware-provider.md](../../../docs/integrations/adding-a-hardware-provider.md).**
 
 ```
 hardware/
-└── simkura/
-    ├── simkuraClient.js        # HTTP client for the Simkura Core API
-    ├── integration.js          # descriptor for the platform Integrations UI
-    ├── deviceDiscoveryWorker.js
-    ├── stateSyncWorker.js
+├── provider.js              # the contract (JSDoc), registry, shape check
+├── index.js                 # registers the providers that ship
+├── columns.js               # neutral `devices` column vocabulary
+├── workers/                 # discovery, state sync, event feed — run over every provider
+├── example/adapter.js       # smallest complete adapter (in-memory)
+└── simkura/                 # reference provider
+    ├── adapter.js           # implements the contract on top of the client
+    ├── simkuraClient.js     # HTTP client for the Simkura API
+    ├── deviceState.js       # Simkura device resource → `devices` columns
+    ├── accessMapping.js     # Loudin credentials/shifts/holidays → Simkura bodies
+    ├── integration.js       # descriptor for the platform Integrations UI
     └── config/
 ```
+
+`devices.provider` says which adapter drives a device (default `simkura`); each
+account holds its own credential per provider (`company_provider_keys`). The
+`LOUDIN_EXAMPLE_PROVIDER=true` env var registers the example provider for local
+experiments.
 
 ## Simkura
 
@@ -27,7 +41,7 @@ and tolerates a pasted trailing `/api`. Set `SIMKURA_API_URL` only to point at a
 different instance.
 
 **Events.** By default (`SIMKURA_EVENTS=feed`) the API long-polls Simkura's
-event feed (`hardware/simkura/eventFeedWorker.js`) and feeds each record through
+event feed (`hardware/workers/eventFeedWorker.js`) and feeds each record through
 the same pipeline as webhook deliveries — no public URL, inbound port, signing
 secret or registration needed. The cursor is kept in `platform_config`
 (`simkura_event_cursor`); a fresh install starts from "now". Use

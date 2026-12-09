@@ -19,16 +19,27 @@
  * records who set or revoked a key and its last four characters.
  */
 
-const keys = require('../../services/tenancy/simkuraKeys');
-const { config } = require('../../hardware/simkura');
+const keys = require('../../services/tenancy/providerCredentials');
+const providers = require('../../hardware');
 const { recordAudit } = require('../../services/platform/audit');
 const db = require('../../database/db');
 
 const MAX_LABEL = 120;
 
-function status(key) {
-  const required = config.requireCompanyKeys;
+/** The hardware provider a request is about: ?provider= or body.provider, default Simkura. */
+function providerOf(req, res) {
+  const id = req.query?.provider || req.body?.provider || keys.DEFAULT_PROVIDER;
+  if (typeof id !== 'string' || !providers.has(id)) {
+    res.status(400).json({ error: 'Bad Request', message: `Unknown hardware provider "${id}"` });
+    return null;
+  }
+  return id;
+}
+
+function status(key, provider = keys.DEFAULT_PROVIDER) {
+  const required = keys.required();
   return {
+    provider,
     configured: !!key,
     key,
     // What happens to this company's doors with no key of its own.
@@ -58,7 +69,9 @@ function handlers(resolve) {
     try {
       const companyId = await target(req, res);
       if (companyId == null) return;
-      return res.json(status(await keys.getActive(companyId)));
+      const provider = providerOf(req, res);
+      if (!provider) return;
+      return res.json(status(await keys.getActive(companyId, provider), provider));
     } catch (err) { return next(err); }
   }
 
@@ -73,12 +86,13 @@ function handlers(resolve) {
       if (label.length > MAX_LABEL) {
         return res.status(400).json({ error: 'Bad Request', message: `label must be ${MAX_LABEL} characters or fewer` });
       }
-      if (typeof apiKey !== 'string' || !keys._internal.KEY_PATTERN.test(apiKey.trim())) {
-        return res.status(400).json({ error: 'Bad Request', message: 'That does not look like a Simkura API key.' });
-      }
+      const provider = providerOf(req, res);
+      if (!provider) return;
+      const problem = keys.validate(provider, typeof apiKey === 'string' ? apiKey.trim() : apiKey);
+      if (problem) return res.status(400).json({ error: 'Bad Request', message: problem });
 
       // Prove the key works before replacing the one that does.
-      const probe = await keys.verify(apiKey.trim());
+      const probe = await keys.verify(provider, apiKey.trim());
       if (!probe.ok) {
         const rejected = probe.status === 401 || probe.status === 403;
         return res.status(400).json({
@@ -89,13 +103,13 @@ function handlers(resolve) {
         });
       }
 
-      const saved = await keys.setKey(companyId, { label, apiKey, userId: req.user.user_id });
+      const saved = await keys.setKey(companyId, { provider, label, apiKey, userId: req.user.user_id });
       recordAudit(req, 'simkura_key.set', {
         target_type: 'company',
         target_id:   companyId,
-        metadata:    { label, last4: saved.last4 },
+        metadata:    { provider, label, last4: saved.last4 },
       });
-      return res.json(status(saved));
+      return res.json(status(saved, provider));
     } catch (err) {
       if (err.status === 400) return res.status(400).json({ error: 'Bad Request', message: err.message });
       return next(err);
@@ -106,11 +120,13 @@ function handlers(resolve) {
     try {
       const companyId = await target(req, res);
       if (companyId == null) return;
-      const existed = await keys.revoke(companyId);
+      const provider = providerOf(req, res);
+      if (!provider) return;
+      const existed = await keys.revoke(companyId, provider);
       if (existed) {
-        recordAudit(req, 'simkura_key.revoke', { target_type: 'company', target_id: companyId });
+        recordAudit(req, 'simkura_key.revoke', { target_type: 'company', target_id: companyId, metadata: { provider } });
       }
-      return res.json(status(null));
+      return res.json(status(null, provider));
     } catch (err) { return next(err); }
   }
 

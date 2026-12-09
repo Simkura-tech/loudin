@@ -1,34 +1,37 @@
 'use strict';
 
 /**
- * Simkura event feed worker — the pull side of webhooks.
+ * Event feed worker — the pull side of webhooks, for every hardware provider.
  *
- * Long-polls GET /api/v2/events with a persisted cursor and feeds each
- * record through the same pipeline the webhook receiver uses
- * (routes/webhooks.js: normalizeEvent → insertEvent). Feed records are the
- * v2 webhook envelope, so the two paths are interchangeable and dedupe
- * against each other on simkura_event_id.
+ * For each provider connection (an account's own credential, or a platform
+ * fallback) it long-polls the adapter's event feed
+ * (adapter.events.feed.poll) with a persisted cursor and feeds each event
+ * through the same pipeline the webhook receivers use (routes/webhooks.js
+ * insertEvent). Feed and webhook events are interchangeable and dedupe
+ * against each other on the event id.
  *
  * Why it exists: a fork needs no public URL, no inbound port, no signing
- * secret and no register-webhook step to get live device events — the
- * frictionless default. Run webhooks (SIMKURA_EVENTS=webhook) when you want
- * push latency and can expose an HTTPS endpoint.
+ * secret and no webhook registration to get live device events — the
+ * frictionless default. Webhooks (SIMKURA_EVENTS=webhook) are for push
+ * latency when an HTTPS endpoint can be exposed.
  *
- * Cursor: persisted in platform_config (`simkura_event_cursor`) AFTER a page
- * has been processed (at-least-once; the ingest is idempotent). A fresh
- * install starts from `latest` — it does not replay retained history. A
- * cursor older than the retention window answers 410 `cursor_expired`; the
- * worker resumes from the `oldestCursor` the error carries.
+ * One loop and one cursor per connection (a Simkura key reaches only its own
+ * end user's devices). Cursors live in platform_config
+ * (providerCredentials.cursorKey) and are saved AFTER a page is processed
+ * (at-least-once; the ingest is idempotent). A fresh start asks the provider
+ * for "now" (cursor null) and does not replay history. When a cursor has
+ * outlived the provider's retention, the adapter's resumeFrom() says where to
+ * pick up.
  *
  * Runs inline in the API process (like the discovery and state-sync
- * workers). Only ONE API process should run it per Simkura key — two would
+ * workers). Only ONE API process should run it per credential — two would
  * just double-fetch (harmless, deduped) rather than corrupt anything.
  */
 
 const db = require('../../database/db');
-const { client: simkuraClient } = require('./');
+const credentials = require('../../services/tenancy/providerCredentials');
 
-// Platform key's cursor; each end-user key has its own at `<this>:<companyId>`.
+// Back-compat name of the original (Simkura platform-key) cursor.
 const CURSOR_KEY = 'simkura_event_cursor';
 
 const WAIT_MS      = parseInt(process.env.SIMKURA_EVENT_FEED_WAIT_MS, 10) || 20000; // long-poll, ≤ 25000
@@ -82,40 +85,43 @@ function ingest() {
 }
 
 /**
- * One poll. Returns { count, hasMore }:
+ * One poll of one connection. `source` is a credentials.listSources() entry
+ * ({ adapter, ctx, provider, cursorKey }). Returns { count, hasMore }:
  *   count   — events ingested
  *   hasMore — more were already waiting; call again immediately
  */
-async function pollOnce(client = simkuraClient, { wait = WAIT_MS, cursorKey = CURSOR_KEY } = {}) {
+async function pollOnce(source, { wait = WAIT_MS } = {}) {
+  const { adapter, ctx, provider = adapter.id, cursorKey = CURSOR_KEY } = source;
   const stored = await loadCursor(cursorKey);
-  const cursor = stored || 'latest';
 
   let page;
   try {
-    page = await client.getEvents({ cursor, limit: PAGE_SIZE, wait });
+    page = await adapter.events.feed.poll(ctx, stored, { wait, limit: PAGE_SIZE });
   } catch (err) {
-    const data = err.response?.data;
-    if (err.response?.status === 410 && data?.oldestCursor) {
-      console.warn(`[simkura-feed] cursor expired (${data.error ?? 'cursor_expired'}) — resuming from the oldest retained event; older events are gone`);
-      await saveCursor(data.oldestCursor, cursorKey);
+    const resume = adapter.events.feed.resumeFrom?.(err);
+    if (resume) {
+      console.warn(`[event-feed] ${provider}: cursor expired — resuming from the oldest retained event; older events are gone`);
+      await saveCursor(resume, cursorKey);
       return { count: 0, hasMore: true };
     }
     throw err;
   }
 
-  // First poll with 'latest' carries no events — it only establishes the cursor.
-  const { normalizeEvent, insertEvent } = ingest();
+  const { insertEvent } = ingest();
   let count = 0;
-  for (const record of page.events || []) {
-    const event = normalizeEvent(record);
+  for (const event of page.events || []) {
     if (!event?.event_type) continue;
+    // Event ids are only unique within a provider; namespace all but Simkura's
+    // (whose ids predate providers and must keep matching webhook deliveries).
+    const e = provider === 'simkura' || event.event_id == null
+      ? event : { ...event, event_id: `${provider}:${event.event_id}` };
     try {
-      await insertEvent(event);
+      await insertEvent(e);
       count += 1;
     } catch (err) {
       // Same stance as the webhook path (already ack'd by then): log and
       // move on rather than let one bad row wedge the cursor.
-      console.error('[simkura-feed] insert failed for', record?.id, '—', err.message);
+      console.error('[event-feed] insert failed for', event?.event_id, '—', err.message);
     }
   }
 
@@ -136,14 +142,13 @@ function recordError() {
 
 /** One key's long-poll loop. Exits when the worker stops or the key is removed/replaced. */
 async function sourceLoop(src, ctl, gen) {
-  const cursorKey = src.companyId == null ? CURSOR_KEY : `${CURSOR_KEY}:${src.companyId}`;
   let errorDelay = ERROR_MIN_MS;
   let lastError = null;
   const alive = () => running && gen === generation && !ctl.stopped;
   while (alive()) {
     const started = Date.now();
     try {
-      const { count, hasMore } = await pollOnce(src.client, { cursorKey });
+      const { count, hasMore } = await pollOnce(src);
       errorDelay = ERROR_MIN_MS;
       lastError = null;
       sourceErrors.delete(src.id);
@@ -152,14 +157,14 @@ async function sourceLoop(src, ctl, gen) {
       if (count > 0) {
         state.lastEventAt = state.lastOkAt;
         state.ingested += count;
-        console.log(`[simkura-feed] ${src.id}: ingested ${count} event${count === 1 ? '' : 's'}`);
+        console.log(`[event-feed] ${src.id}: ingested ${count} event${count === 1 ? '' : 's'}`);
       }
       // A reply that came back instantly with nothing (sandbox ignores
       // `wait`; a transient 0-wait) must not turn into a hot loop.
       if (!hasMore && count === 0 && Date.now() - started < 1000) await sleep(IDLE_MS);
     } catch (err) {
       const msg = err.response?.status ? `HTTP ${err.response.status} ${err.message}` : err.message;
-      if (msg !== lastError) console.error(`[simkura-feed] ${src.id} poll failed:`, msg);
+      if (msg !== lastError) console.error(`[event-feed] ${src.id} poll failed:`, msg);
       lastError = msg;
       sourceErrors.set(src.id, msg);
       state.lastPollAt = new Date();
@@ -179,23 +184,22 @@ async function sourceLoop(src, ctl, gen) {
  * UI are picked up within RECONCILE_MS.
  */
 async function loop(gen) {
-  const keys = require('../../services/tenancy/simkuraKeys');
   while (running && gen === generation) {
     try {
-      const sources = await keys.listSources();
+      const sources = await credentials.listSources();
       const wanted = new Map(sources.map((s) => [s.id, s]));
       for (const [id, ctl] of active) {
-        if (!wanted.has(id) || wanted.get(id).client !== ctl.client) { ctl.stopped = true; active.delete(id); sourceErrors.delete(id); }
+        if (!wanted.has(id) || wanted.get(id).ctx !== ctl.ctx) { ctl.stopped = true; active.delete(id); sourceErrors.delete(id); }
       }
       for (const src of sources) {
         if (active.has(src.id)) continue;
-        const ctl = { client: src.client, stopped: false };
+        const ctl = { ctx: src.ctx, stopped: false };
         active.set(src.id, ctl);
-        sourceLoop(src, ctl, gen).catch((err) => console.error(`[simkura-feed] ${src.id} loop crashed:`, err));
+        sourceLoop(src, ctl, gen).catch((err) => console.error(`[event-feed] ${src.id} loop crashed:`, err));
       }
       state.sources = sources.length;
     } catch (err) {
-      console.error('[simkura-feed] could not list keys:', err.message);
+      console.error('[event-feed] could not list keys:', err.message);
     }
     await sleep(RECONCILE_MS);
   }
@@ -206,8 +210,8 @@ function start() {
   running = true;
   generation += 1;
   state.startedAt = new Date();
-  console.log(`[simkura-feed] starting — long-poll ${WAIT_MS}ms, pages of ${PAGE_SIZE}`);
-  loop(generation).catch((err) => { running = false; console.error('[simkura-feed] stopped unexpectedly:', err); });
+  console.log(`[event-feed] starting — long-poll ${WAIT_MS}ms, pages of ${PAGE_SIZE}`);
+  loop(generation).catch((err) => { running = false; console.error('[event-feed] stopped unexpectedly:', err); });
 }
 
 function stop() {
@@ -220,12 +224,12 @@ function stop() {
   sourceErrors.clear();
   state.sources = 0;
   for (const w of [...wakers]) w();
-  console.log('[simkura-feed] stopped');
+  console.log('[event-feed] stopped');
 }
 
 /** Start or stop to match the configured mode (feed | webhook). Idempotent. */
 function applyMode() {
-  const { config } = require('./');
+  const { config } = require('../simkura'); // the events mode setting lives on the Simkura card
   if (config.eventsMode === 'feed') start();
   else stop();
 }
