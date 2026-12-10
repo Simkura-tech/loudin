@@ -37,6 +37,7 @@ const START_DELAY_MS = 15_000; // give the api a moment to settle; runs after ev
 
 let timer = null;
 let running = false;             // re-entrancy guard
+let current = null;              // promise of the cycle in flight, for discoverCompany to wait on
 let lastLoggedError = null;      // dedupe repeated identical errors
 
 /** Default display name for a freshly discovered device. Hardware ids are
@@ -103,11 +104,16 @@ async function upsertUnclaimed(row, companyId = null) {
  * every provider connection and INSERTs any unknowns. Returns counts; throws on
  * upstream failure (the timer loop catches and logs).
  */
-async function tick() {
+async function tick({ companyId = null, provider = null } = {}) {
   if (running) return { fetched: 0, inserted: 0, skipped: 0, busy: true };
   running = true;
+  let done;
+  current = new Promise((resolve) => { done = resolve; });
   try {
-    const sources = await credentials.listSources();
+    // Optionally one account's credential only (a company that just saved a key).
+    const sources = (await credentials.listSources())
+      .filter((x) => (companyId == null || x.companyId === companyId)
+                  && (provider == null || x.provider === provider));
     if (sources.length === 0) {
       return { fetched: 0, inserted: 0, skipped: 0, skipped_reason: 'not_configured' };
     }
@@ -174,6 +180,24 @@ async function tick() {
     throw err;
   } finally {
     running = false;
+    current = null;
+    done();
+  }
+}
+
+/**
+ * Discover one company's devices now (after it saves or replaces a provider
+ * key). Waits out a cycle already in flight, since that one may have read the
+ * key list before the save, then runs a pass for just this company. Never
+ * throws: callers fire and forget, and failures are logged.
+ */
+async function discoverCompany(companyId, provider = null) {
+  try {
+    while (current) await current;
+    return await tick({ companyId, provider });
+  } catch (err) {
+    console.error(`[discovery] pass for company ${companyId} failed:`, err.message);
+    return null;
   }
 }
 
@@ -199,4 +223,4 @@ function stop() {
   if (timer) { clearTimeout(timer); timer = null; }
 }
 
-module.exports = { start, stop, tick, _internal: { rowFromFacts } };
+module.exports = { start, stop, tick, discoverCompany, _internal: { rowFromFacts } };

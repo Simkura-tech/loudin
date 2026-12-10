@@ -109,6 +109,9 @@ function handlers(resolve) {
         target_id:   companyId,
         metadata:    { provider, label, last4: saved.last4 },
       });
+      // Pull this company's devices now rather than at the next daily cycle.
+      // Fire and forget: the response doesn't wait, and failures are logged.
+      require('../../hardware/workers/discoveryWorker').discoverCompany(companyId, provider);
       return res.json(status(saved, provider));
     } catch (err) {
       if (err.status === 400) return res.status(400).json({ error: 'Bad Request', message: err.message });

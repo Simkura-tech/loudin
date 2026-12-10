@@ -377,6 +377,25 @@ describe('Workspace Simkura key controller', () => {
     assert.equal(r.code, 400);
     assert.match(r.body.message, /Could not verify/);
   });
+
+  test('PUT: a saved key triggers discovery for that company; a rejected one does not', async () => {
+    const disc = require('../hardware/workers/discoveryWorker');
+    const realSet = keys.setKey, realDisc = disc.discoverCompany;
+    const triggered = [];
+    disc.discoverCompany = (companyId, provider) => { triggered.push([companyId, provider]); return Promise.resolve(); };
+    keys.setKey = async () => ({ id: 5, label: 'Primary', last4: '2345', created_at: 'now', last_used_at: null });
+    try {
+      keys.verify = async () => ({ ok: false, status: 401 });
+      await ctl.put({ user: user('end_user'), body: { api_key: 'sk_live_valid_looking_key' } }, res(), assert.ifError);
+      assert.deepEqual(triggered, []);
+
+      keys.verify = async () => ({ ok: true });
+      const r = res();
+      await ctl.put({ user: user('end_user'), body: { api_key: 'sk_live_valid_looking_key' } }, r, assert.ifError);
+      assert.equal(r.code, 200);
+      assert.deepEqual(triggered, [[7, 'simkura']]);
+    } finally { keys.setKey = realSet; disc.discoverCompany = realDisc; }
+  });
 });
 
 describe('Simkura integration descriptor', () => {
@@ -576,6 +595,36 @@ describe('Per-account fleet: sources, discovery, feed cursors', () => {
       SimkuraClient.prototype.getDevices = origGet; SimkuraClient.prototype.getBoards = origBoards;
       keys.invalidate(7); void c;
     }
+  });
+
+  test('discoverCompany lists only that company, and waits out a cycle in flight', async () => {
+    const disc = require('../hardware/workers/discoveryWorker');
+    const realList = keys.listSources;
+    const listed = [];
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const src = (companyId) => ({
+      id: `simkura/company:${companyId}`, provider: 'simkura', companyId,
+      adapter: { id: 'simkura', fleet: { list: async () => { listed.push(companyId); return []; } } },
+      ctx: {},
+    });
+    let first = true;
+    keys.listSources = async () => {
+      if (first) { first = false; await gate; }   // the daily cycle is mid-flight
+      return [src(7), src(8)];
+    };
+    db.query = async () => ({ rows: [], rowCount: 0 });
+    const quiet = console.log; console.log = () => {};
+    try {
+      const daily = disc.tick();                  // holds the guard
+      const pass = disc.discoverCompany(8);       // must wait, not return busy
+      release();
+      await daily;
+      const r = await pass;
+      assert.equal(r.busy, undefined);
+      assert.equal(r.sources, 1);
+      assert.deepEqual(listed, [7, 8, 8]);        // daily: both; the pass: company 8 only
+    } finally { console.log = quiet; keys.listSources = realList; }
   });
 });
 
