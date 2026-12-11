@@ -4,7 +4,7 @@
  * Loads a single integration (GET /api/platform/integrations/:name) and
  * renders its descriptor-defined fields for editing. Fully generic — the
  * label, description, fields, help text, and connection test all come from
- * the server descriptor; nothing here is integration-specific.
+ * the server descriptor; the one exception is the Simkura "Connect" panel above the fields.
  *
  * Values saved here are platform_config overrides; the API server's env vars
  * remain the fallback, and clearing a field reverts to them. Secrets are
@@ -27,6 +27,7 @@ import {
   type ProbeResult,
   type TestResponse,
 } from '../../../services/platform/integrations';
+import SimkuraConnectPanel from '../../../components/platform/SimkuraConnectPanel';
 
 // ── styles ───────────────────────────────────────────────────────────────────
 const Page = styled.div`padding: 4px 0 32px; max-width: 820px;`;
@@ -335,6 +336,9 @@ export default function IntegrationDetailPage() {
               )}
             </Note>
           )}
+
+          {/* Integrations with a connect flow of their own (not just fields) render it above the fields. */}
+          {info.name === 'simkura' && <SimkuraConnectPanel />}
 
           <Card>
             {error && <ErrorBanner role="alert"><IconAlertTriangle size={14} /> {error}</ErrorBanner>}

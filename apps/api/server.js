@@ -237,6 +237,8 @@ if (require.main === module) {
 
     if (simkuraDiscoveryWorker) simkuraDiscoveryWorker.start();
     if (simkuraStateSyncWorker) simkuraStateSyncWorker.start();
+    // Keep each customer's Simkura account in step with the company (deactivated while suspended/canceled/deleted).
+    require('./services/platform/simkuraProvisioning').startStatusSync();
 
     extensions.start({ server });
   });

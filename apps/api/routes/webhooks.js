@@ -74,8 +74,8 @@ function timingSafeEq(a, b) {
  *
  * Returns false rather than throwing on any malformed input.
  */
-function verifySignature(rawBuffer, signatureHeader) {
-  const secret = webhookSecret();
+function verifySignature(rawBuffer, signatureHeader, secretOverride = null) {
+  const secret = secretOverride || webhookSecret();
   if (!secret) {
     warnMissingSecretOnce();
     return false;
@@ -468,8 +468,14 @@ router.post('/simkura', async (req, res) => {
   const signature = req.headers['x-webhook-signature'];
   const rawBody   = req.body; // Buffer (express.raw() in server.js)
 
+  // A webhook Loudin registered for one customer's Simkura account has its own secret, found by X-Webhook-ID
+  // (services/platform/simkuraProvisioning.js). Anything else is verified with the single platform secret. The header
+  // only picks WHICH secret to check against: the signature still has to match.
+  const perWebhookSecret = await require('../services/platform/simkuraProvisioning')
+    .webhookSecretFor(req.headers['x-webhook-id']);
+
   // Reject before we do anything else if the signature doesn't match.
-  if (!Buffer.isBuffer(rawBody) || !verifySignature(rawBody, signature)) {
+  if (!Buffer.isBuffer(rawBody) || !verifySignature(rawBody, signature, perWebhookSecret)) {
     return res.status(401).json({ error: 'Invalid signature' });
   }
 

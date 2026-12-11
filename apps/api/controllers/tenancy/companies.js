@@ -9,6 +9,7 @@
 const { query } = require('../../database/db');
 const { recordAudit } = require('../../services/platform/audit');
 const events = require('../../integrations/events');
+const simkuraProvisioning = require('../../services/platform/simkuraProvisioning');
 const { provisionCompany, isProvisionError } = require('../../services/tenancy/provisioning');
 
 const ALLOWED_TYPES    = ['platform', 'end_user', 'installer'];
@@ -329,6 +330,7 @@ async function suspend(req, res, next) {
       target_id:   id,
       metadata:    { reason },
     });
+    void simkuraProvisioning.onCompanyStateChanged(id); // its Simkura account follows (deactivated)
     return res.json({ ok: true });
   } catch (err) {
     return next(err);
@@ -369,6 +371,7 @@ async function reactivate(req, res, next) {
       company: { id, type: company.company_type },
       actor:   { user_id: req.user.user_id },
     });
+    void simkuraProvisioning.onCompanyStateChanged(id); // its Simkura account follows (reactivated)
 
     return res.json({ ok: true });
   } catch (err) {
@@ -426,6 +429,7 @@ async function cancel(req, res, next) {
       actor:   { user_id: req.user.user_id },
       cancellation: { reason_code: reasonCode, source: 'platform_admin' },
     });
+    void simkuraProvisioning.onCompanyStateChanged(id); // its Simkura account follows (deactivated)
 
     return res.json({ ok: true });
   } catch (err) {

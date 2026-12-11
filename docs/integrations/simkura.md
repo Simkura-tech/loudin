@@ -52,6 +52,58 @@ credentials and reports `connected` / `not_configured` / an upstream status.
 (exponential backoff with jitter). 4xx responses fail immediately — a bad
 API key surfaces as an instant 401, not a hung request.
 
+## Connecting this deployment as an installer
+
+**Integrations → Simkura (devices) → Connect to Simkura** (platform admin) makes this deployment an installer account on
+its Simkura instance. It is a handshake, so no password or key is typed anywhere:
+
+1. The button asks the instance for an approval link (`POST /api/connect/start`) and opens it in a new tab.
+2. Someone signs in to Simkura as an installer admin (or creates an installer account there) and clicks **Approve**.
+3. Loudin, polling from its own API, collects an installer credential (`ic_…`) once. It is stored encrypted in
+   `platform_config` (same key as customers' Simkura keys) and never sent to the browser.
+
+Connect sends the signed-in admin's email. On the Simkura approval page the approver can add that email as an admin of the
+installer (an emailed invitation to set a password), so the same email signs in to both Loudin and Simkura; no password is
+copied and each side keeps its own password and MFA. If that email already belongs to a different Simkura account the
+approval is refused until it is changed.
+
+The panel then shows which installer this deployment is, with **Verify** (`GET /api/provision/me`) and **Disconnect**
+(revokes the credential on Simkura, then forgets it). One deployment connects to one installer; connecting again from the
+same installer replaces the credential. The handshake needs only the **Instance URL**, not an API key.
+
+This credential is separate from the fallback API key above: it is for provisioning end-user accounts and their keys on
+Simkura. Code: `services/platform/simkuraConnection.js`, `hardware/simkura/connectClient.js`,
+`controllers/platform/platformSimkuraConnection.js`. The Simkura side is documented in Simkura Core,
+`docs/integrations/CONNECT_APP.md`. `LOUDIN_DEPLOYMENT_NAME` sets the name Simkura's approval page shows (default
+`Loudin (<host of FRONTEND_URL>)`).
+
+## End users are set up on Simkura automatically
+
+While this deployment is connected as an installer, each new **end-user company** (platform-admin provisioning, an
+installer adding a customer, or self-signup) is set up on Simkura right after it is created, in three idempotent steps
+(`services/platform/simkuraProvisioning.js`):
+
+1. **Account**: an end-user account under this installer (`POST /api/provision/end-users`, keyed by the Loudin company id,
+   so a retry never duplicates). Recorded in `company_simkura_accounts`.
+2. **API key**: minted for that account and saved as the company's own key (the same encrypted slot as **Settings → Device
+   access**), unless the company already has one.
+3. **Webhook**: registered for that account at the **Webhook public URL** below, when one is set. Each webhook has its own
+   signing secret, stored encrypted in `company_simkura_webhooks`; the receiver finds it by the `X-Webhook-ID` header and
+   falls back to the platform-wide secret for anything else.
+
+It never blocks creating the company. A failure is logged and the company is counted as "not fully set up" on the
+Simkura panel, where **Set up now** retries it. That button also sets up companies that existed before the connection
+(companies that already have their own key keep it). If the new key is not accepted yet (for example the installer has
+no payment method on Simkura), the setup still completes and the panel shows the reason.
+
+**Status follows the company.** A company that is suspended, canceled or deleted has its Simkura account deactivated (its
+users cannot sign in there and its keys stop working; nothing is deleted). Reactivating the company reactivates the
+account, and sets it up if it never was. This runs right after the change, and every 5 minutes a reconciler catches
+changes made outside the API process (the scheduled-cancellation script) and retries any call that failed
+(`SIMKURA_STATUS_SYNC_INTERVAL_MS`, or `SIMKURA_STATUS_SYNC_ENABLED=false`). Companies are never deleted on Simkura.
+
+Without a Webhook public URL no webhooks are created and events arrive by the feed, as before.
+
 ## Per-customer API keys
 
 Each end-user company can save **its own** Simkura API key under
