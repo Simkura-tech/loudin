@@ -231,7 +231,8 @@ export default function SimkuraConnectPanel() {
           <p>
             Make this deployment an installer account on <code>{state.instance_url}</code>. You approve it once in
             Simkura; Loudin then holds a credential it can use to create end-user accounts and their API keys there.
-            Nothing is shared with Simkura until you approve.
+            Nothing is shared with Simkura until you approve. You will be asked to add a payment card there (entered on
+            Simkura's own page, not here); the devices you set up are billed to that account.
           </p>
           <PrimaryButton type="button" onClick={connect} disabled={busy}>
             <IconPlugConnected size={15} /> {busy ? 'Starting…' : 'Connect to Simkura'}

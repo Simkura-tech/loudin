@@ -58,7 +58,11 @@ API key surfaces as an instant 401, not a hung request.
 its Simkura instance. It is a handshake, so no password or key is typed anywhere:
 
 1. The button asks the instance for an approval link (`POST /api/connect/start`) and opens it in a new tab.
-2. Someone signs in to Simkura as an installer admin (or creates an installer account there) and clicks **Approve**.
+2. Someone signs in to Simkura as an installer admin (or creates an installer account there), **adds a payment card**
+   when the instance asks for one, and clicks **Approve**. The card is entered on Simkura's own page (Stripe's hosted form)
+   and saved on that installer's account, never in Loudin; the company then manages it from its Simkura Billing page.
+   The installer is billed by Simkura for the live devices under it, which include the end users Loudin creates;
+   Loudin itself does not bill anyone.
 3. Loudin, polling from its own API, collects an installer credential (`ic_…`) once. It is stored encrypted in
    `platform_config` (same key as customers' Simkura keys) and never sent to the browser.
 
