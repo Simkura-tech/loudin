@@ -4,7 +4,7 @@
  * Two shapes by role:
  *   - Platform admin: platform-scoped — customer companies and the device
  *     fleet (claimed / unclaimed), with quick actions into the platform
- *     surfaces (Directory, Devices, Integrations).
+ *     surfaces (Accounts, Devices, Integrations).
  *   - Company admin / user: their own company — people and device counts,
  *     with quick actions to add a person / view devices.
  * Both share the recent-activity feed (GET /api/devices/events).
@@ -353,8 +353,8 @@ export function OverviewPage() {
               <QuickLink to="/app/companies">
                 <span className="icon"><IconBuilding size={20} strokeWidth={1.75} /></span>
                 <span className="body">
-                  <div className="title">Directory</div>
-                  <div className="sub">Companies on the platform and their admins.</div>
+                  <div className="title">Accounts</div>
+                  <div className="sub">End users and installers, and each account's Simkura key.</div>
                 </span>
                 <IconArrowRight size={18} className="arrow" />
               </QuickLink>

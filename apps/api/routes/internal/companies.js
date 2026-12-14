@@ -14,6 +14,7 @@ const {
   suspend, reactivate, cancel,
 } = require('../../controllers/tenancy/companies');
 const { platform: installerAccess } = require('../../controllers/tenancy/installers');
+const simkuraKey = require('../../controllers/tenancy/simkuraKey');
 
 const router = express.Router();
 
@@ -28,6 +29,11 @@ router.get ('/:id/devices',         listDevices);
 router.post('/:id/suspend',         suspend);
 router.post('/:id/reactivate',      reactivate);
 router.post('/:id/cancel',          cancel);
+
+// An end user's own Simkura API key (controllers/tenancy/simkuraKey.js → admin).
+router.get   ('/:id/simkura-key',    simkuraKey.admin.get);
+router.put   ('/:id/simkura-key',    simkuraKey.admin.put);
+router.delete('/:id/simkura-key',    simkuraKey.admin.remove);
 
 // Installer access (controllers/tenancy/installers.js → platform.*)
 router.get   ('/:id/installers',          installerAccess.listForCustomer);

@@ -37,6 +37,8 @@ export const CANCELLATION_REASONS: { code: CancellationReasonCode; label: string
 ];
 
 export interface Company {
+  /** Last four characters of the account's active Simkura key (end users), else null. */
+  simkura_key_last4?: string | null;
   id: number;
   name: string;
   company_type: CompanyType;
@@ -95,7 +97,8 @@ export interface ListResponse {
 
 export interface ListParams {
   search?: string;
-  type?: CompanyType;
+  /** One type, or several comma-separated (e.g. 'end_user,installer'). */
+  type?: CompanyType | string;
   status?: CompanyStatus;
   limit?: number;
   offset?: number;

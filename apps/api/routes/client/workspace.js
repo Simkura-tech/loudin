@@ -14,6 +14,7 @@ const {
   scheduleCancel, undoScheduledCancel,
 } = require('../../controllers/tenancy/workspace');
 const members = require('../../controllers/tenancy/members');
+const simkuraKey = require('../../controllers/tenancy/simkuraKey');
 const { workspace: installerAccess } = require('../../controllers/tenancy/installers');
 
 const router = express.Router();
@@ -38,6 +39,12 @@ router.delete('/invites/:id',         requireAdmin, denyImpersonation, members.r
 router.patch ('/members/:id',         requireAdmin, denyImpersonation, members.update);
 router.delete('/members/:id',         requireAdmin, denyImpersonation, members.remove);
 router.post  ('/members/:id/reset-password', requireAdmin, denyImpersonation, members.resetPassword);
+
+// This workspace's own Simkura API key (controllers/tenancy/simkuraKey.js).
+// Installer service sessions may manage it for the customer they are in.
+router.get   ('/simkura-key', requireAdmin, simkuraKey.get);
+router.put   ('/simkura-key', requireAdmin, simkuraKey.put);
+router.delete('/simkura-key', requireAdmin, simkuraKey.remove);
 
 // Installer access — which installer companies may work in this workspace
 // (controllers/tenancy/installers.js → workspace.*).

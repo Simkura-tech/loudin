@@ -17,7 +17,7 @@ const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 
 const { normalizeSpine, upstreamErrorMessage } = require('../hardware/simkura/simkuraClient');
-const { fieldsFromState } = require('../hardware/simkura/stateSyncWorker');
+const { fieldsFromState } = require('../hardware/simkura/deviceState');
 const { profileFromResource, bindValue } = require('../hardware/simkura/hardwareProfile');
 const { rowsFromCatalog, resolveBoard, publicBoard } = require('../hardware/simkura/boardCatalog');
 
@@ -385,7 +385,7 @@ describe('Simkura v2 — push mapping (devicePush._internal)', () => {
 describe('Simkura v2 — live sandbox', { skip: process.env.SIMKURA_SANDBOX_TESTS !== '1' }, () => {
   const { SimkuraClient } = require('../hardware/simkura/simkuraClient');
   const client = new SimkuraClient({
-    apiUrl: 'https://api.simkura.com',
+    apiUrl: 'https://loudin.simkura.com',
     apiKey: 'sk_demo_simkura_sandbox', // public, documented sandbox key
   });
 

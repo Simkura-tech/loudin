@@ -58,7 +58,11 @@ app.use(morgan(isProduction ? 'combined' : 'dev'));
 // Webhook endpoints need raw body for HMAC verification — register the
 // raw parser BEFORE express.json() so the Simkura receiver gets the exact
 // bytes Simkura signed (see routes/webhooks.js).
-app.use('/api/webhooks/simkura', express.raw({ type: 'application/json' }));
+// Every hardware provider that pushes events by webhook gets the same (its
+// adapter verifies the signature — hardware/provider.js).
+for (const adapter of require('./hardware').list()) {
+  if (adapter.events?.webhook) app.use(`/api/webhooks/${adapter.id}`, express.raw({ type: 'application/json' }));
+}
 
 // Extensions with their own signed webhooks register raw parsers here too.
 extensions.preBody(app, express);
@@ -177,10 +181,11 @@ app.use((err, req, res, _next) => {
 
 // ── Lazy-loaded integrations ──────────────────────────────────────────────
 
-let socketManager, simkuraDiscoveryWorker, simkuraStateSyncWorker;
+let socketManager, simkuraDiscoveryWorker, simkuraStateSyncWorker, simkuraEventFeedWorker;
 try {
-  simkuraDiscoveryWorker  = require('./hardware/simkura/deviceDiscoveryWorker');
-  simkuraStateSyncWorker  = require('./hardware/simkura/stateSyncWorker');
+  simkuraDiscoveryWorker  = require('./hardware/workers/discoveryWorker');
+  simkuraStateSyncWorker  = require('./hardware/workers/stateSyncWorker');
+  simkuraEventFeedWorker  = require('./hardware/workers/eventFeedWorker');
   socketManager = require('./services/websocket/socketManager');
 } catch (err) {
   console.error('Warning: failed to load some services:', err.message);
@@ -221,10 +226,19 @@ if (require.main === module) {
     // at construction, which happens before the DB read completes.
     require('./services/platform/integrationSettings').init()
       .then(() => require('./hardware/simkura').client.reconfigure())
-      .catch((err) => console.error('[boot] integration settings load failed (env fallback in effect):', err.message));
+      // Device events: pull them from Simkura's event feed by default (no
+      // public URL needed). The mode is an Integrations-tab setting
+      // (SIMKURA_EVENTS env fallback); 'webhook' relies on the inbound
+      // receiver instead (scripts/register-webhook.js). Decided here, after
+      // the DB overrides are loaded, so a saved mode wins on boot.
+      .catch((err) => console.error('[boot] integration settings load failed (env fallback in effect):', err.message))
+      // Whether or not the DB overrides loaded, start events in the mode now in effect.
+      .then(() => { if (simkuraEventFeedWorker) simkuraEventFeedWorker.applyMode(); });
 
     if (simkuraDiscoveryWorker) simkuraDiscoveryWorker.start();
     if (simkuraStateSyncWorker) simkuraStateSyncWorker.start();
+    // Keep each customer's Simkura account in step with the company (deactivated while suspended/canceled/deleted).
+    require('./services/platform/simkuraProvisioning').startStatusSync();
 
     extensions.start({ server });
   });

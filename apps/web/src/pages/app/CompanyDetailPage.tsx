@@ -11,7 +11,7 @@
  * Edit-company is still a follow-up.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import styled from '@emotion/styled';
 import {
@@ -36,6 +36,8 @@ import {
   type CompanyUser,
 } from '../../services/platform/companies';
 import CompanyInstallerAccess from '../../components/platform/CompanyInstallerAccess';
+import SimkuraKeyPanel from '../../components/settings/SimkuraKeyPanel';
+import { accountSimkuraKeyApi } from '../../services/tenancy/simkuraKey';
 
 const BackLink = styled(Link)`
   display: inline-flex;
@@ -550,6 +552,7 @@ type ActionModal =
 export function CompanyDetailPage() {
   const { id } = useParams<{ id: string }>();
   const companyId = Number(id);
+  const keyApi = useMemo(() => accountSimkuraKeyApi(companyId), [companyId]);
 
   const [company,  setCompany]  = useState<Company | null | undefined>(undefined);
   const [users,    setUsers]    = useState<CompanyUser[] | null>(null);
@@ -642,7 +645,7 @@ export function CompanyDetailPage() {
   if (company === undefined) {
     return (
       <>
-        <BackLink to="/app/companies"><IconArrowLeft size={16} /> Companies</BackLink>
+        <BackLink to="/app/companies"><IconArrowLeft size={16} /> Accounts</BackLink>
         <div style={{ color: '#94a3b8', padding: 32 }}>Loading…</div>
       </>
     );
@@ -650,7 +653,7 @@ export function CompanyDetailPage() {
   if (company === null) {
     return (
       <>
-        <BackLink to="/app/companies"><IconArrowLeft size={16} /> Companies</BackLink>
+        <BackLink to="/app/companies"><IconArrowLeft size={16} /> Accounts</BackLink>
         <NotFound>
           <h2>Company not found</h2>
           <p>It may have been removed, or the URL is wrong.</p>
@@ -665,7 +668,7 @@ export function CompanyDetailPage() {
 
   return (
     <>
-      <BackLink to="/app/companies"><IconArrowLeft size={16} /> Companies</BackLink>
+      <BackLink to="/app/companies"><IconArrowLeft size={16} /> Accounts</BackLink>
 
       {error && <ErrorBanner role="alert">{error}</ErrorBanner>}
 
@@ -806,6 +809,13 @@ export function CompanyDetailPage() {
           </PanelBody>
         </Panel>
       </Grid>
+
+      {company.company_type === 'end_user' && (
+        <div style={{ marginTop: 16, maxWidth: 680 }}>
+          <SimkuraKeyPanel api={keyApi} mode="admin" />
+        </div>
+      )}
+
 
       <Drawer>
         <DrawerSummary>

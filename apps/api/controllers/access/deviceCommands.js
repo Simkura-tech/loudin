@@ -1,5 +1,6 @@
 /**
- * Device commands controller — Simkura command dispatch and full push sequence.
+ * Device commands controller — command dispatch and the full push sequence,
+ * for whichever hardware provider owns the device.
  *
  * Separated from devices.js (CRUD/lifecycle) because the command path has its
  * own allowlist, payload validation rules, and Simkura client dependency
@@ -7,7 +8,35 @@
  */
 
 const { query } = require('../../database/db');
-const { upstreamErrorMessage } = require('../../hardware/simkura');
+const credentials = require('../../services/tenancy/providerCredentials');
+
+/**
+ * The hardware provider adapter and connection for a device row: the
+ * device's provider, authenticated as its owning company (its own
+ * credential, or the provider's platform fallback — see
+ * services/tenancy/providerCredentials.js). Answers 409 / 503 and resolves
+ * null when the device can't be reached that way.
+ */
+async function connectFor(res, device) {
+  try {
+    return await credentials.forDevice(device);
+  } catch (err) {
+    if (err.code === 'COMPANY_KEY_REQUIRED') {
+      res.status(409).json({ error: 'Conflict', message: err.message });
+      return null;
+    }
+    if (err.code === 'PROVIDER_NOT_CONFIGURED') {
+      res.status(503).json({ error: 'Service Unavailable', message: err.message });
+      return null;
+    }
+    throw err;
+  }
+}
+
+/** Human-readable text for a failed provider call (adapters set err.userMessage). */
+function upstreamMessage(err, fallback) {
+  return err?.userMessage || err?.message || fallback;
+}
 const boardCatalog = require('../../hardware/simkura/boardCatalog');
 const featureFlags = require('../../services/platform/featureFlags');
 
@@ -70,7 +99,7 @@ async function authorizeDeviceAccess(req) {
   if (!hwId) return { ok: false, status: 400, message: 'Missing device id' };
 
   const { rows } = await query(
-    `SELECT id, device_id, device_name, company_id,
+    `SELECT id, device_id, device_name, company_id, provider,
             device_type, manufacturer, supported
        FROM devices
       WHERE device_id = $1 AND deleted_at IS NULL
@@ -174,42 +203,28 @@ async function sendCommand(req, res, next) {
       }
     }
 
-    const simkura = require('../../hardware/simkura').client;
-    if (!simkura.isAvailable()) {
-      return res.status(503).json({
-        error: 'Service Unavailable',
-        message: 'Simkura client is not configured',
-      });
-    }
+    const conn = await connectFor(res, auth.device ?? { provider: credentials.DEFAULT_PROVIDER, company_id: null });
+    if (!conn) return;
 
     const hwId = req.params.hwId;
     try {
-      let record;
-      switch (command) {
-        case 'lock.unlock':    record = await simkura.unlockDoor(hwId, DOOR); break;
-        case 'lock.set-state': record = await simkura.setLockState(hwId, DOOR, payload.state); break;
-        case 'lock.configure': {
-          const { readerTechnology, latchInterval } = payload;
-          record = await simkura.configureDoor(hwId, DOOR, {
-            ...(readerTechnology != null ? { readerTechnology } : {}),
-            ...(latchInterval != null ? { latchInterval } : {}),
-          });
-          break;
-        }
-        case 'device.reboot':  record = await simkura.rebootDevice(hwId); break;
-      }
+      const result = await conn.adapter.commands.run(conn.ctx, hwId, { name: command, payload: payload || {} });
       return res.json({
         success: true,
         command,
         device_id: hwId,
-        simkura: record,
+        provider: conn.adapter.id,
+        // 'queued' = accepted, lands when the device next wakes; 'done' = applied.
+        status: result.status,
+        command_ref: result.commandRef ?? null,
+        // Kept under its original key for existing clients (the raw provider record).
+        simkura: result.raw ?? null,
       });
     } catch (err) {
-      const upstreamStatus  = err.response?.status;
-      const upstreamMessage = upstreamErrorMessage(err, 'Simkura command failed');
+      const upstreamStatus  = err.status ?? err.response?.status;
       return res.status(502).json({
         error: 'Command failed',
-        message: upstreamMessage,
+        message: upstreamMessage(err, 'Command failed'),
         upstream_status: upstreamStatus ?? null,
       });
     }
@@ -234,7 +249,7 @@ async function pushDevice(req, res, next) {
     }
 
     const { rows } = await query(
-      `SELECT id, device_id, company_id
+      `SELECT id, device_id, company_id, provider
          FROM devices
         WHERE id = $1 AND deleted_at IS NULL`,
       [deviceId]
@@ -245,20 +260,15 @@ async function pushDevice(req, res, next) {
       return notFound(res);
     }
 
-    const simkura = require('../../hardware/simkura').client;
-    if (!simkura.isAvailable()) {
-      return res.status(503).json({
-        error: 'Service Unavailable',
-        message: 'Simkura client is not configured',
-      });
-    }
+    const conn = await connectFor(res, device);
+    if (!conn) return;
 
     // Always 200 once we reach the orchestrator — the result body carries
     // `ok` and the per-command sequence, including the failed step if any.
     // `blocked: true` means a previous rebuild is still queued on Simkura's
     // side (sleeping device); body { force: true } overrides the check.
     const force = req.body?.force === true;
-    const result = await require('../../services/access/devicePush').pushAll({ deviceId, simkura, force });
+    const result = await require('../../services/access/devicePush').pushAll({ deviceId, adapter: conn.adapter, ctx: conn.ctx, force });
     return res.status(200).json(result);
   } catch (err) {
     return next(err);
@@ -280,7 +290,7 @@ async function clearDevice(req, res, next) {
     }
 
     const { rows } = await query(
-      `SELECT id, device_id, company_id
+      `SELECT id, device_id, company_id, provider
          FROM devices
         WHERE id = $1 AND deleted_at IS NULL`,
       [deviceId]
@@ -291,17 +301,12 @@ async function clearDevice(req, res, next) {
       return notFound(res);
     }
 
-    const simkura = require('../../hardware/simkura').client;
-    if (!simkura.isAvailable()) {
-      return res.status(503).json({
-        error: 'Service Unavailable',
-        message: 'Simkura client is not configured',
-      });
-    }
+    const conn = await connectFor(res, device);
+    if (!conn) return;
 
     // Always 200 once we reach the orchestrator — the result body carries
     // `ok` and the per-command sequence, including the failed step if any.
-    const result = await require('../../services/access/devicePush').clearAll({ deviceId, simkura });
+    const result = await require('../../services/access/devicePush').clearAll({ deviceId, adapter: conn.adapter, ctx: conn.ctx });
     return res.status(200).json(result);
   } catch (err) {
     return next(err);
@@ -326,7 +331,7 @@ async function getQueue(req, res, next) {
     if (!Number.isInteger(deviceId)) return badRequest(res, 'Invalid device id');
 
     const { rows } = await query(
-      `SELECT id, device_id, company_id
+      `SELECT id, device_id, company_id, provider
          FROM devices
         WHERE id = $1 AND deleted_at IS NULL`,
       [deviceId]
@@ -337,28 +342,27 @@ async function getQueue(req, res, next) {
       return notFound(res);
     }
 
-    const simkura = require('../../hardware/simkura').client;
-    if (!simkura.isAvailable()) {
-      return res.json({ available: false, queue: [] });
-    }
-
-    let commands;
+    let conn;
     try {
-      commands = await simkura.listCommands(device.device_id, { limit: 100 });
+      conn = await credentials.forDevice(device);
     } catch (err) {
-      console.warn('[deviceCommands.getQueue] Simkura queue fetch failed for', device.device_id, '—', err.message);
-      return res.json({ available: false, queue: [] });
+      if (err.code === 'COMPANY_KEY_REQUIRED' || err.code === 'PROVIDER_NOT_CONFIGURED') {
+        return res.json({ available: false, queue: [] });
+      }
+      throw err;
+    }
+    // Providers whose commands apply immediately have no queue.
+    if (typeof conn.adapter.commands.queue !== 'function') {
+      return res.json({ available: true, queue: [] });
     }
 
-    const queue = commands.map((c) => ({
-      id:            c.id,
-      command_type:  c.operation,       // key kept for UI compatibility
-      status:        c.status,          // 'queued' | 'sending'
-      attempts:      c.attempts ?? 0,
-      created_at:    c.createdAt ?? null,
-      expires_at:    c.expiresAt ?? null,
-      error_message: c.error ?? null,
-    }));
+    let queue;
+    try {
+      queue = await conn.adapter.commands.queue(conn.ctx, device.device_id);
+    } catch (err) {
+      console.warn('[deviceCommands.getQueue] queue fetch failed for', device.device_id, '—', err.message);
+      return res.json({ available: false, queue: [] });
+    }
 
     return res.json({ available: true, queue });
   } catch (err) {

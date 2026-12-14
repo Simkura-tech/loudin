@@ -93,7 +93,7 @@ Loudin/
 Two scheduling patterns coexist:
 
 - **External systemd timers** (`deploy/systemd/`, deploy-independent, `Persistent` catch-up, runnable by hand) — e.g. outbound-webhook delivery retries (`apps/api/scripts/deliver-webhooks.js`, every minute) and nightly maintenance jobs such as processing scheduled company cancellations.
-- **Inline in the API process** (started from `server.js`) — Simkura device discovery and Simkura state sync. These restart with every deploy and would need leader election if the API is ever HA'd.
+- **Inline in the API process** (started from `server.js`) — hardware-provider device discovery, device state sync, and the long-poll event feed (`apps/api/hardware/workers/`). These restart with every deploy and would need leader election if the API is ever HA'd.
 
 If consolidating, prefer moving inline workers out to timers, not the reverse.
 
@@ -126,9 +126,13 @@ DB_PASSWORD=...
 JWT_SECRET=...
 JWT_EXPIRE=24h
 
-# Simkura (platform-level credentials)
-SIMKURA_API_URL=https://api.simkura.com
+# Simkura (platform-level key). Every deployment is an installer account on
+# the Loudin community instance; the URL is host-only (client appends /api/v2).
+SIMKURA_API_URL=https://loudin.simkura.com
 SIMKURA_API_KEY=...
+# SIMKURA_EVENTS=feed                  # 'feed' (default, no public URL) | 'webhook'
+# SIMKURA_REQUIRE_COMPANY_KEYS=true    # refuse commands for companies with no key of their own
+# KEY_ENCRYPTION_SECRET=...            # encrypts per-company Simkura keys (falls back to JWT_SECRET)
 SIMKURA_WEBHOOK_SECRET=...
 
 # URLs

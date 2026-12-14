@@ -38,6 +38,7 @@ function describe(descriptor) {
     label:       descriptor.label,
     description: descriptor.description || null,
     docs_url:    descriptor.docsUrl || null,
+    sections:    descriptor.sections || [],
     fields:      settings.snapshot(descriptor.name),
     status:      statusFor(descriptor),
   };

@@ -74,8 +74,8 @@ function timingSafeEq(a, b) {
  *
  * Returns false rather than throwing on any malformed input.
  */
-function verifySignature(rawBuffer, signatureHeader) {
-  const secret = webhookSecret();
+function verifySignature(rawBuffer, signatureHeader, secretOverride = null) {
+  const secret = secretOverride || webhookSecret();
   if (!secret) {
     warnMissingSecretOnce();
     return false;
@@ -331,7 +331,8 @@ async function emitBatteryTransition(type, hwId, companyId, batteryPct) {
  *                                the push's 202) confirms the matching
  *                                credential/shift rows as delivered
  *                                (services/access/commandAck)
- *   command.failed             → no device mutation; data.commandRef un-submits
+ *   command.acked              → liveness bump; same row confirmation as .sent
+ *   command.failed / .expired  → no device mutation; data.commandRef un-submits
  *                                the matching rows so the next push re-sends
  *   health.battery_low/dead/
  *     recovered                → battery_health ('low'/'dead'/'ok') + batteryPct
@@ -435,9 +436,18 @@ async function applyEventToDeviceState(payload, companyId = null) {
       await bumpLiveness(hwId);
       if (data.commandRef) await commandAck.markSent(data.commandRef);
       return;
+    case 'command.acked':
+      // The device confirmed it applied the command — the strongest signal.
+      // Stamps the same rows command.sent does (idempotent: synced_at only
+      // moves once).
+      await bumpLiveness(hwId);
+      if (data.commandRef) await commandAck.markSent(data.commandRef);
+      return;
     case 'command.failed':
-      // The queue gave up (device unreachable, retries exhausted): the record
-      // never reached the lock. Roll the rows back to "pending add".
+    case 'command.expired':
+      // The queue gave up (device unreachable, retries exhausted) or the
+      // command passed its expiresIn deadline undelivered: the record never
+      // reached the lock. Roll the rows back to "pending add".
       if (data.commandRef) await commandAck.markFailed(data.commandRef);
       return;
     case 'device.reconnect':
@@ -458,8 +468,14 @@ router.post('/simkura', async (req, res) => {
   const signature = req.headers['x-webhook-signature'];
   const rawBody   = req.body; // Buffer (express.raw() in server.js)
 
+  // A webhook Loudin registered for one customer's Simkura account has its own secret, found by X-Webhook-ID
+  // (services/platform/simkuraProvisioning.js). Anything else is verified with the single platform secret. The header
+  // only picks WHICH secret to check against: the signature still has to match.
+  const perWebhookSecret = await require('../services/platform/simkuraProvisioning')
+    .webhookSecretFor(req.headers['x-webhook-id']);
+
   // Reject before we do anything else if the signature doesn't match.
-  if (!Buffer.isBuffer(rawBody) || !verifySignature(rawBody, signature)) {
+  if (!Buffer.isBuffer(rawBody) || !verifySignature(rawBody, signature, perWebhookSecret)) {
     return res.status(401).json({ error: 'Invalid signature' });
   }
 
@@ -485,6 +501,41 @@ router.post('/simkura', async (req, res) => {
   insertEvent(event).catch((err) => {
     console.error('[webhooks/simkura] insert failed:', err);
   });
+});
+
+/**
+ * Generic receiver for any hardware provider that pushes events by webhook:
+ * POST /api/webhooks/<provider id>. The adapter (hardware/provider.js →
+ * events.webhook) verifies the delivery and turns it into normalized events,
+ * which go through the same pipeline as Simkura's. (Simkura keeps its own
+ * route above — its ack/response contract predates this one.)
+ */
+router.post('/:provider', async (req, res, next) => {
+  const providers = require('../hardware');
+  const id = req.params.provider;
+  const hook = providers.has(id) ? providers.get(id).events?.webhook : null;
+  // Not ours: let later routers (extensions such as billing's /stripe) answer.
+  if (!hook) return next();
+
+  const rawBody = req.body;
+  if (!Buffer.isBuffer(rawBody) || !hook.verify(rawBody, req.headers)) {
+    return res.status(401).json({ error: 'Invalid signature' });
+  }
+
+  let events;
+  try {
+    events = hook.parse(rawBody, req.headers);
+  } catch {
+    return res.status(400).json({ error: 'Invalid payload' });
+  }
+
+  res.status(200).json({ received: true });
+  for (const e of events) {
+    if (!e?.event_type) continue;
+    // Event ids are only unique within a provider — namespace them.
+    const event = e.event_id == null ? e : { ...e, event_id: `${id}:${e.event_id}` };
+    insertEvent(event).catch((err) => console.error(`[webhooks/${id}] insert failed:`, err));
+  }
 });
 
 module.exports = router;

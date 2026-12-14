@@ -22,7 +22,7 @@
  * apps/api/.env on the VM. Revisit if the DB ever gets wider access.
  */
 
-const { query } = require('../../database/db');
+const db = require('../../database/db');
 
 const KEY_PREFIX = 'integration.';
 
@@ -63,7 +63,7 @@ function fieldDef(integration, field) {
 async function init() {
   if (!loadPromise) {
     loadPromise = (async () => {
-      const { rows } = await query(
+      const { rows } = await db.query(
         `SELECT key, value FROM platform_config WHERE key LIKE $1`,
         [`${KEY_PREFIX}%`]
       );
@@ -126,11 +126,14 @@ async function set(integration, values) {
 
     const key = keyFor(integration, field);
     const value = raw == null ? '' : raw.trim();
+    if (value !== '' && Array.isArray(def.options) && !def.options.some((o) => o.value === value)) {
+      throw new Error(`${field} must be one of: ${def.options.map((o) => o.value).join(', ')}`);
+    }
     if (value === '') {
-      await query(`DELETE FROM platform_config WHERE key = $1`, [key]);
+      await db.query(`DELETE FROM platform_config WHERE key = $1`, [key]);
       cache.delete(key);
     } else {
-      await query(
+      await db.query(
         `INSERT INTO platform_config (key, value, updated_at)
          VALUES ($1, $2, NOW())
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
@@ -166,6 +169,8 @@ function snapshot(integration) {
       ...(def.secret ? { hint: mask(value) } : { value }),
       ...(def.placeholder ? { placeholder: def.placeholder } : {}),
       ...(def.help ? { help: def.help } : {}),
+      ...(def.options ? { options: def.options } : {}),
+      ...(def.visibleWhen ? { visible_when: def.visibleWhen } : {}),
     };
   }
   return out;

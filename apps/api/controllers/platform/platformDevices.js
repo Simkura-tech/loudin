@@ -11,11 +11,12 @@
  */
 
 const { query } = require('../../database/db');
-const { client: simkuraClient } = require('../../hardware/simkura');
+const credentials = require('../../services/tenancy/providerCredentials');
 
 function mergedRow({ hwId, simkura, local }) {
   return {
     hardware_device_id: hwId,
+    provider:           local?.provider ?? simkura?.provider ?? 'simkura',
     device_name:        local?.device_name ?? null,
     device_type:        local?.device_type ?? simkura?.device_type ?? null,
     firmware_version:   local?.firmware_version ?? simkura?.firmware_version ?? null,
@@ -40,21 +41,36 @@ async function list(req, res, next) {
   try {
     // 1. Pull from Simkura. If it fails we still want our local view.
     let simkuraDevices = [];
-    let simkura = { available: simkuraClient.isAvailable(), error: null, count: 0 };
-
-    if (simkura.available) {
-      try {
-        const r = await simkuraClient.getDevices();
-        simkuraDevices = Array.isArray(r?.devices) ? r.devices : [];
-        simkura.count = simkuraDevices.length;
-      } catch (err) {
-        simkura.error = err.message || 'Simkura request failed';
+    // A credential reaches only its own account's devices, so the fleet is
+    // the union of every connection's list (plus platform fallbacks, if allowed).
+    let simkura = { available: false, error: null, count: 0, sources: 0 };
+    const errors = [];
+    try {
+      const sources = await credentials.listSources();
+      simkura.available = sources.length > 0;
+      simkura.sources = sources.length;
+      const seen = new Set();
+      for (const src of sources) {
+        try {
+          for (const f of await src.adapter.fleet.list(src.ctx)) {
+            if (f?.device_id && !seen.has(f.device_id)) {
+              seen.add(f.device_id);
+              simkuraDevices.push({ device_id: f.device_id, provider: src.provider, ...f.columns });
+            }
+          }
+        } catch (err) {
+          errors.push(`${src.id}: ${err.message || 'request failed'}`);
+        }
       }
+      simkura.count = simkuraDevices.length;
+    } catch (err) {
+      errors.push(err.message || 'Simkura request failed');
     }
+    if (errors.length) simkura.error = errors.join('; ');
 
     // 2. Our DB view of every device, joined to the owning company.
     const { rows: dbRows } = await query(
-      `SELECT d.id, d.device_id, d.device_type, d.firmware_version,
+      `SELECT d.id, d.device_id, d.provider, d.device_type, d.firmware_version,
               d.device_name, d.location, d.status, d.door_state, d.battery_percent,
               d.carrier, d.signal_strength,
               d.power_mode, d.last_seen, d.company_id, d.created_at, d.updated_at,
@@ -112,7 +128,7 @@ async function list(req, res, next) {
 // `devices` table — same code path as the daily scheduled run.
 async function syncNow(req, res, next) {
   try {
-    const worker = require('../../hardware/simkura/deviceDiscoveryWorker');
+    const worker = require('../../hardware/workers/discoveryWorker');
     const result = await worker.tick();
     return res.json({ ok: true, ...result });
   } catch (err) {

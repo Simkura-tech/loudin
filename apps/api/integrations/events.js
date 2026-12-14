@@ -40,6 +40,10 @@ async function emit(type, payload) {
   const envelope = buildEnvelope(type, payload);
   void dispatcher.dispatch(envelope);
   extensions.dispatchEvent(envelope); // in-process listeners — apps/api/extensions
+  // A new end-user company is set up on Simkura when this deployment is connected as an installer (never throws).
+  try { require('../services/platform/simkuraProvisioning').onEvent(envelope); } catch (err) {
+    console.error(`[events] simkura provisioning hook failed: ${err.message}`);
+  }
 }
 
 module.exports = { emit, buildEnvelope };

@@ -16,6 +16,7 @@ const platformApiKeys = require('../../controllers/platform/platformApiKeys');
 const platformWebhooks = require('../../controllers/platform/platformWebhooks');
 const platformIntegrations = require('../../controllers/platform/platformIntegrations');
 const platformFeatures = require('../../controllers/platform/platformFeatures');
+const platformSimkuraConnection = require('../../controllers/platform/platformSimkuraConnection');
 
 const router = express.Router();
 
@@ -39,6 +40,14 @@ router.get ('/integrations',            platformIntegrations.list);
 router.get ('/integrations/:name',      platformIntegrations.getOne);
 router.put ('/integrations/:name',      platformIntegrations.update);
 router.post('/integrations/:name/test', platformIntegrations.test);
+
+// "Connect to Simkura": this deployment becomes an installer on its Simkura instance (handshake, then a stored credential).
+router.get   ('/simkura-connection',         platformSimkuraConnection.get);
+router.post  ('/simkura-connection',         platformSimkuraConnection.start);
+router.delete('/simkura-connection/pending', platformSimkuraConnection.cancel);
+router.post  ('/simkura-connection/verify',  platformSimkuraConnection.verify);
+router.post  ('/simkura-connection/provision', platformSimkuraConnection.provision);
+router.delete('/simkura-connection',         platformSimkuraConnection.disconnect);
 
 // Outbound webhook endpoints + delivery log. Specific routes (deliveries)
 // are declared before the generic /:id ones.

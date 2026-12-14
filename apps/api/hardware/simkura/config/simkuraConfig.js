@@ -10,7 +10,15 @@
  *
  * Other:
  *   api_url / SIMKURA_API_URL (alias SIMKURA_CORE_URL)
+ *                        default https://loudin.simkura.com
  *   SIMKURA_API_TIMEOUT  Request timeout in ms (default 10000, env-only)
+ *   events_mode / SIMKURA_EVENTS  'feed' (default) | 'webhook' — how device events
+ *                        arrive. 'feed' polls GET /v2/events (no public URL
+ *                        needed); 'webhook' relies on the inbound receiver
+ *                        registered by scripts/register-webhook.js.
+ *   SIMKURA_REQUIRE_COMPANY_KEYS  'true' → commands for a company with no
+ *                        key of its own are refused instead of falling back
+ *                        to the platform key.
  *
  * NOTE: properties are getters so they always reflect the current settings
  * cache — but SimkuraClient snapshots them at construction. After changing
@@ -20,9 +28,24 @@
 
 const settings = require('../../../services/platform/integrationSettings');
 
+// Every fork is an installer account on the Loudin community instance, so a
+// fork only has to supply an API key. Set api_url / SIMKURA_API_URL to use
+// a different instance (an OEM's own, for example).
+const DEFAULT_API_URL = 'https://loudin.simkura.com';
+
 const config = {
-  get apiUrl() { return settings.get('simkura', 'api_url'); },
+  get apiUrl() { return settings.get('simkura', 'api_url') || DEFAULT_API_URL; },
   get apiKey() { return settings.get('simkura', 'api_key'); },
+
+  /** 'feed' (default) | 'webhook' — Integrations tab override, then SIMKURA_EVENTS. */
+  get eventsMode() {
+    return String(settings.get('simkura', 'events_mode') || '').trim().toLowerCase() === 'webhook'
+      ? 'webhook' : 'feed';
+  },
+
+  get requireCompanyKeys() {
+    return String(process.env.SIMKURA_REQUIRE_COMPANY_KEYS || '').trim().toLowerCase() === 'true';
+  },
 
   get timeout() {
     return parseInt(
@@ -48,5 +71,7 @@ const config = {
     return true;
   },
 };
+
+config.DEFAULT_API_URL = DEFAULT_API_URL;
 
 module.exports = config;

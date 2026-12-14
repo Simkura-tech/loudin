@@ -20,7 +20,8 @@
  * hit the table on every request.
  */
 
-const { query } = require('../../database/db');
+const db = require('../../database/db');
+const query = (...args) => db.query(...args);
 
 const CACHE_TTL_MS = 60_000;
 const POWER_TYPES  = new Set(['battery', 'plugin']);

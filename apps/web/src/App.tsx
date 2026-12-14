@@ -22,7 +22,7 @@ import ForgotPasswordPage from './pages/auth/ForgotPasswordPage';
 import AcceptInvitePage from './pages/auth/AcceptInvitePage';
 import AppLayout from './layouts/AppLayout';
 import OverviewPage from './pages/app/OverviewPage';
-import DirectoryPage from './pages/app/platform/DirectoryPage';
+import AccountsPage from './pages/app/platform/AccountsPage';
 import CompanyDetailPage from './pages/app/CompanyDetailPage';
 import PeoplePage from './pages/app/PeoplePage';
 import UsersPage from './pages/app/UsersPage';
@@ -34,7 +34,7 @@ import SettingsLayout from './pages/app/settings/SettingsLayout';
 import WorkspaceSettings from './pages/app/settings/WorkspaceSettings';
 import ProfileSettings from './pages/app/settings/ProfileSettings';
 import SecuritySettings from './pages/app/settings/SecuritySettings';
-import PlatformApiKeysPage from './pages/app/PlatformApiKeysPage';
+import DeviceAccessSettings from './pages/app/settings/DeviceAccessSettings';
 import IntegrationsPage from './pages/app/platform/IntegrationsPage';
 import IntegrationDetailPage from './pages/app/platform/IntegrationDetailPage';
 import FeaturesPage from './pages/app/platform/FeaturesPage';
@@ -81,7 +81,7 @@ function App() {
               }
             >
               <Route index element={<OverviewPage />} />
-              <Route path="companies"     element={<DirectoryPage />} />
+              <Route path="companies"     element={<AccountsPage />} />
               <Route path="companies/:id" element={<CompanyDetailPage />} />
               <Route path="people" element={<PeoplePage />} />
               {/* Login users — declared before people/:id so "users" isn't read as an id. */}
@@ -91,7 +91,8 @@ function App() {
               <Route path="people/:id" element={<PersonDetailPage />} />
               <Route path="devices" element={<DevicesPage />} />
               <Route path="devices/:id" element={<DeviceDetailPage />} />
-              <Route path="platform/api-keys" element={<PlatformApiKeysPage />} />
+              {/* API access page is hidden until it's properly designed; PlatformApiKeysPage is kept for later. */}
+              <Route path="platform/api-keys" element={<Navigate to="/app/platform/integrations" replace />} />
               <Route path="platform/integrations" element={<IntegrationsPage />} />
               <Route path="platform/integrations/:name" element={<IntegrationDetailPage />} />
               <Route path="platform/features" element={<FeaturesPage />} />
@@ -100,6 +101,7 @@ function App() {
                 <Route path="workspace" element={<WorkspaceSettings />} />
                 <Route path="profile"   element={<ProfileSettings />} />
                 <Route path="security"  element={<SecuritySettings />} />
+                <Route path="device-access" element={<DeviceAccessSettings />} />
                 {extensions.settingsTabs.map((tab) => (
                   <Route key={tab.path} path={tab.path} element={tab.element} />
                 ))}

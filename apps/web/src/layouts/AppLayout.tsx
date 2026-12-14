@@ -13,7 +13,6 @@ import {
   IconLayoutDashboard,
   IconUsers,
   IconBuilding,
-  IconKey,
   IconPlugConnected,
   IconToggleRight,
   IconLock,
@@ -599,7 +598,7 @@ export function AppLayout() {
               <NavSection>Operations</NavSection>
               <NavItem to="/app/companies">
                 <IconBuilding size={18} strokeWidth={1.75} />
-                Directory
+                Accounts
               </NavItem>
               <NavItem to="/app/devices">
                 <IconLock size={18} strokeWidth={1.75} />
@@ -634,10 +633,6 @@ export function AppLayout() {
               <NavItem to="/app/platform/features">
                 <IconToggleRight size={18} strokeWidth={1.75} />
                 Features
-              </NavItem>
-              <NavItem to="/app/platform/api-keys">
-                <IconKey size={18} strokeWidth={1.75} />
-                API access
               </NavItem>
               <NavItem to="/app/settings">
                 <IconSettings size={18} strokeWidth={1.75} />
