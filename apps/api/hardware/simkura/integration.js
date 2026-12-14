@@ -41,23 +41,19 @@ module.exports = {
   name: 'simkura',
   label: 'Simkura (devices)',
   description:
-    'Loudin sends door commands and reads device state through Simkura\'s REST API, ' +
-    'authenticated with an API key. Each deployment is an installer account on a ' +
-    'Simkura instance (default: the Loudin community instance), and each customer ' +
-    'workspace can add its own key under Settings → Device access. ' +
-    'Device events come back by feed or webhook — see below.',
+    'Connect Loudin to Simkura to set up customer accounts and control their doors.',
   docsUrl: 'https://docs.simkura.com',
 
   fields: [
     {
       field: 'api_url', secret: false, env: ['SIMKURA_API_URL', 'SIMKURA_CORE_URL'],
       label: 'Instance URL', placeholder: 'https://loudin.simkura.com',
-      help: 'Host only, no /api suffix. Leave empty to use the Loudin community instance.',
+      help: 'Host only. Leave empty for the Loudin community instance.',
     },
     {
       field: 'api_key', secret: true, env: ['SIMKURA_API_KEY', 'SIMKURA_CORE_API_KEY'],
       label: 'Fallback API key',
-      help: "Real devices are reached with each end user's own key (Accounts → the account). This key is only the fallback for accounts without one — the sandbox key, or a single-tenant install — and is not used at all when SIMKURA_REQUIRE_COMPANY_KEYS=true.",
+      help: 'Used only for companies without a key of their own, such as the sandbox key.',
     },
     {
       field: 'events_mode', secret: false, env: ['SIMKURA_EVENTS'],
@@ -66,19 +62,19 @@ module.exports = {
         { value: 'feed',    label: 'Event feed — Loudin pulls (recommended)' },
         { value: 'webhook', label: 'Webhook — Simkura pushes' },
       ],
-      help: 'How device events reach Loudin. Unset means the feed. Takes effect immediately.',
+      help: 'How device events reach Loudin.',
     },
     {
       field: 'webhook_secret', secret: true, env: ['SIMKURA_WEBHOOK_SECRET'],
       label: 'Webhook signing secret', placeholder: 'whsec_…',
       visibleWhen: { field: 'events_mode', equals: 'webhook' },
-      help: 'HMAC secret that proves a delivery really came from Simkura. scripts/register-webhook.js stores it here when it registers or rotates the webhook.',
+      help: 'Verifies that webhook deliveries come from Simkura.',
     },
     {
       field: 'webhook_public_url', secret: false, env: ['SIMKURA_WEBHOOK_PUBLIC_URL'],
       label: 'Webhook public URL', placeholder: 'https://api.example.com/api/webhooks/simkura',
       visibleWhen: { field: 'events_mode', equals: 'webhook' },
-      help: 'The publicly reachable HTTPS address Simkura POSTs events to. Used by scripts/register-webhook.js.',
+      help: 'The public HTTPS address Simkura sends events to.',
     },
   ],
 

@@ -35,7 +35,6 @@ import WorkspaceSettings from './pages/app/settings/WorkspaceSettings';
 import ProfileSettings from './pages/app/settings/ProfileSettings';
 import SecuritySettings from './pages/app/settings/SecuritySettings';
 import DeviceAccessSettings from './pages/app/settings/DeviceAccessSettings';
-import PlatformApiKeysPage from './pages/app/PlatformApiKeysPage';
 import IntegrationsPage from './pages/app/platform/IntegrationsPage';
 import IntegrationDetailPage from './pages/app/platform/IntegrationDetailPage';
 import FeaturesPage from './pages/app/platform/FeaturesPage';
@@ -92,7 +91,8 @@ function App() {
               <Route path="people/:id" element={<PersonDetailPage />} />
               <Route path="devices" element={<DevicesPage />} />
               <Route path="devices/:id" element={<DeviceDetailPage />} />
-              <Route path="platform/api-keys" element={<PlatformApiKeysPage />} />
+              {/* API access page is hidden until it's properly designed; PlatformApiKeysPage is kept for later. */}
+              <Route path="platform/api-keys" element={<Navigate to="/app/platform/integrations" replace />} />
               <Route path="platform/integrations" element={<IntegrationsPage />} />
               <Route path="platform/integrations/:name" element={<IntegrationDetailPage />} />
               <Route path="platform/features" element={<FeaturesPage />} />

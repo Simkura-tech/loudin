@@ -13,7 +13,7 @@
  * Platform-admin only. Reached from IntegrationsPage.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import styled from '@emotion/styled';
 import {
@@ -132,6 +132,31 @@ const Explainer = styled.div`
        color: ${({ theme }) => theme.colors.text.secondary}; }
   li { margin-bottom: 3px; }
 `;
+const AdvancedBox = styled.details`
+  margin-top: 14px; max-width: 820px;
+  summary {
+    cursor: pointer; font-size: 13px; font-weight: 500; padding: 6px 0;
+    color: ${({ theme }) => theme.colors.text.secondary};
+  }
+  summary:hover { color: ${({ theme }) => theme.colors.text.primary}; }
+  .body { margin-top: 8px; }
+`;
+/** Simkura keeps its manual settings out of the way; other integrations show them directly. */
+function AdvancedWrap({ on, test, notes, children }: {
+  on: boolean; test: ReactNode; notes: ReactNode; children: ReactNode;
+}) {
+  if (!on) return <>{children}</>;
+  return (
+    <AdvancedBox>
+      <summary>Advanced settings</summary>
+      <div className="body">
+        <div style={{ marginBottom: 10 }}>{test}</div>
+        {notes}
+        {children}
+      </div>
+    </AdvancedBox>
+  );
+}
 const FooterRow = styled.div`display: flex; align-items: center; gap: 10px; margin-top: 18px;`;
 const SavedFlash = styled.span`
   display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #166534; font-weight: 500;
@@ -290,6 +315,19 @@ export default function IntegrationDetailPage() {
     } finally { setTesting(false); }
   };
 
+  const isSimkura = info?.name === 'simkura';
+  const testButton = (
+    <SecondaryButton type="button" onClick={runTest} disabled={testing || saving}>
+      <IconPlugConnected size={14} /> {testing ? 'Testing…' : 'Test connection'}
+    </SecondaryButton>
+  );
+  const notes = (info?.status.notes ?? []).map((n, i) => (
+    <NoteBanner key={i} $tone={n.tone} role={n.tone === 'warn' ? 'alert' : 'status'}>
+      {n.tone === 'ok' ? <IconCheck size={15} /> : <IconAlertTriangle size={15} />}
+      <span>{n.text}</span>
+    </NoteBanner>
+  ));
+
   return (
     <Page>
       <BackLink to="/app/platform/integrations"><IconArrowLeft size={15} /> Integrations</BackLink>
@@ -310,20 +348,13 @@ export default function IntegrationDetailPage() {
           <HeaderRow>
             <div className="title-wrap">
               <h1>{info.label}</h1>
-              {info.status.configured ? <Pill $s="ok">configured</Pill> : <Pill $s="off">not configured</Pill>}
-              {statusExtras(info.status).map((x) => <Pill key={x} $s="ok">{x}</Pill>)}
+              {!isSimkura && (info.status.configured ? <Pill $s="ok">configured</Pill> : <Pill $s="off">not configured</Pill>)}
+              {!isSimkura && statusExtras(info.status).map((x) => <Pill key={x} $s="ok">{x}</Pill>)}
             </div>
-            <SecondaryButton type="button" onClick={runTest} disabled={testing || saving}>
-              <IconPlugConnected size={14} /> {testing ? 'Testing…' : 'Test connection'}
-            </SecondaryButton>
+            {!isSimkura && testButton}
           </HeaderRow>
 
-          {(info.status.notes ?? []).map((n, i) => (
-            <NoteBanner key={i} $tone={n.tone} role={n.tone === 'warn' ? 'alert' : 'status'}>
-              {n.tone === 'ok' ? <IconCheck size={15} /> : <IconAlertTriangle size={15} />}
-              <span>{n.text}</span>
-            </NoteBanner>
-          ))}
+          {!isSimkura && notes}
           {(info.description || info.docs_url) && (
             <Note>
               {info.description}
@@ -338,8 +369,9 @@ export default function IntegrationDetailPage() {
           )}
 
           {/* Integrations with a connect flow of their own (not just fields) render it above the fields. */}
-          {info.name === 'simkura' && <SimkuraConnectPanel />}
+          {isSimkura && <SimkuraConnectPanel />}
 
+          <AdvancedWrap on={isSimkura} test={testButton} notes={notes}>
           <Card>
             {error && <ErrorBanner role="alert"><IconAlertTriangle size={14} /> {error}</ErrorBanner>}
             {testResult && (
@@ -382,7 +414,8 @@ export default function IntegrationDetailPage() {
               )}
             </FooterRow>
           </Card>
-          {(info.sections?.length ?? 0) > 0 && (
+          </AdvancedWrap>
+          {!isSimkura && (info.sections?.length ?? 0) > 0 && (
             <Explainer>
               {info.sections!.map((sec) => (
                 <Card key={sec.title}>

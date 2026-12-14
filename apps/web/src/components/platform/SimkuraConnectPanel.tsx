@@ -160,8 +160,6 @@ export default function SimkuraConnectPanel() {
           </Banner>
           <Facts>
             <dt>Instance</dt><dd>{state.instance_url}</dd>
-            <dt>Credential</dt><dd>…{state.last4}</dd>
-            <dt>Connected</dt><dd>{state.connected_at ? new Date(state.connected_at).toLocaleString() : '—'}</dd>
             {state.login && (
               <>
                 <dt>Simkura sign-in</dt>
@@ -179,11 +177,7 @@ export default function SimkuraConnectPanel() {
               {verifyText.ok ? <IconCheck size={15} /> : <IconAlertTriangle size={15} />}<span>{verifyText.text}</span>
             </Banner>
           )}
-          <p>
-            New end-user companies are set up on Simkura automatically: an account under this installer, its own API key
-            {state.provisioning?.webhook_url ? ', and a webhook to ' : ''}
-            {state.provisioning?.webhook_url ? <code>{state.provisioning.webhook_url}</code> : ' (no webhook: set a Webhook public URL below to add one)'}.
-          </p>
+          <p>New customer companies are set up on Simkura automatically.</p>
           {(state.provisioning?.pending ?? 0) > 0 && (
             <Banner $tone="info" role="status">
               <IconPlugConnected size={15} />
@@ -214,9 +208,8 @@ export default function SimkuraConnectPanel() {
           <Banner $tone="info" role="status">
             <IconPlugConnected size={15} />
             <span>
-              Waiting for approval in Simkura. Sign in to your installer account (or create one) in the tab that opened
-              and click Approve. This page finishes on its own.
-              {pending.admin_email && <> Use <strong>{pending.admin_email}</strong> there and it's the same login in both.</>}
+              Waiting for approval. Sign in on the Simkura tab that opened and click Approve.
+              {pending.admin_email && <> Use <strong>{pending.admin_email}</strong>.</>}
             </span>
           </Banner>
           <Row>
@@ -229,10 +222,8 @@ export default function SimkuraConnectPanel() {
       ) : (
         <>
           <p>
-            Make this deployment an installer account on <code>{state.instance_url}</code>. You approve it once in
-            Simkura; Loudin then holds a credential it can use to create end-user accounts and their API keys there.
-            Nothing is shared with Simkura until you approve. You will be asked to add a payment card there (entered on
-            Simkura's own page, not here); the devices you set up are billed to that account.
+            Approve Loudin once in Simkura to set up customer accounts and control their doors. You'll add a payment
+            card on Simkura's own page.
           </p>
           <PrimaryButton type="button" onClick={connect} disabled={busy}>
             <IconPlugConnected size={15} /> {busy ? 'Starting…' : 'Connect to Simkura'}
