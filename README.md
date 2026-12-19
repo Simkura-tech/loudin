@@ -8,6 +8,43 @@ Loudin is a multi-tenant web application for managing smart door locks, the peop
 
 **Who this is for:** self-hosters managing their own doors, and software providers / security integrators who want to run a branded access-control service for their customers without building a platform from scratch — see [white-labeling](#white-labeling) and [docs/deployment-shapes.md](./docs/deployment-shapes.md).
 
+## Deploy Loudin and connect to Simkura
+
+Three steps. Loudin runs the web app; Simkura runs the locks. Connecting the two
+lets Loudin create a Simkura account for each customer company and control their doors.
+
+**1. Deploy Loudin**
+
+- *Try it locally:* `docker compose up --build`, then open http://localhost:8081
+  (see [Quick start](#quick-start)).
+- *Run it for real:* follow the [deploy runbook](./deploy/README.md) (two VMs, Postgres,
+  systemd + Nginx). Set `JWT_SECRET`, the database settings, and `FRONTEND_URL` /
+  `CORS_ORIGIN` in `apps/api/.env`.
+
+**2. Create your platform admin** (real deployments only; the Docker stack seeds one)
+
+```bash
+cd apps/api
+node database/scripts/migrate.js
+node scripts/create-admin.js --email you@example.com --password 'a-strong-password1' \
+  --company-name 'Your Company' --shape own-doors    # or: --shape service
+```
+
+**3. Connect to Simkura**
+
+1. Sign in as the platform admin and open **Integrations → Simkura**.
+2. Click **Connect to Simkura**. A Simkura page opens.
+3. Sign in (or create your installer account) on Simkura, add a payment card there, and
+   click **Approve**.
+
+Loudin finishes on its own. From then on, every new end-user company gets its own Simkura
+account and API key automatically. Companies that existed before you connected show a
+**Set up now** button on the same page.
+
+No public URL is needed: device events are pulled by Loudin by default. Only the
+**Advanced settings** on that page (instance URL, fallback API key, webhook mode) are
+optional. Locks and production access: [simkura.com](https://simkura.com).
+
 ## Why "Loudin"?
 
 The project is named in honor of **Frederick J. Loudin** (1836–1904), who
@@ -149,7 +186,7 @@ degrades predictably when unconfigured:
 |---|---|
 | **Resend** (`RESEND_API_KEY`) | No real emails are sent. In development, password-reset links, verification codes, and login OTPs are printed to the API console/log instead, so those flows remain testable. |
 | **Twilio** (`TWILIO_*`) | No SMS two-factor codes. Email-based 2FA still works. |
-| **Simkura** (`SIMKURA_API_URL` / `SIMKURA_API_KEY`) | Defaults to [Simkura's public sandbox key](https://docs.simkura.com/authentication/) — read-only, three fixture devices, so discovery and state sync work with zero setup (lock *commands* need a real `sk_live_…` key). With no credentials at all, device features are inert (`/api/health/simkura` reports `not_configured`) and the rest of the UI works normally. Credentials can also be set at runtime from the platform-admin **API access → Integrations** tab, which overrides the env vars. |
+| **Simkura** (`SIMKURA_API_URL` / `SIMKURA_API_KEY`) | Defaults to [Simkura's public sandbox key](https://docs.simkura.com/authentication/) — read-only, three fixture devices, so discovery and state sync work with zero setup (lock *commands* need a real `sk_live_…` key). With no credentials at all, device features are inert (`/api/health/simkura` reports `not_configured`) and the rest of the UI works normally. Connect your account from the platform-admin **Integrations → Simkura** page (see [above](#deploy-loudin-and-connect-to-simkura)); settings saved there override the env vars. |
 | **Google OAuth** (`GOOGLE_*`) | "Sign in with Google" is unavailable; email + password login still works. |
 
 The API validates required configuration at boot
