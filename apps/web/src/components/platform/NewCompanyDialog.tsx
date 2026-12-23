@@ -24,6 +24,7 @@ import {
   type CreatableCompanyType,
 } from '../../services/platform/companies';
 import { installerApi } from '../../services/installer/customers';
+import { useFeatures } from '../../contexts/FeaturesContext';
 
 const Backdrop = styled.div`
   position: fixed;
@@ -183,8 +184,15 @@ interface Props {
 }
 
 export default function NewCompanyDialog({ onClose, onCreated, initialType = 'end_user', variant = 'platform' }: Props) {
+  const { enabled } = useFeatures();
+  const installersEnabled = enabled('installers');
   const forInstaller = variant === 'installer';
-  const [type, setType] = useState<CreatableCompanyType>(forInstaller ? 'end_user' : initialType);
+  // With the installer feature off there's only one creatable type, so the
+  // picker is hidden and every new company is a customer.
+  const showTypePicker = !forInstaller && installersEnabled;
+  const [type, setType] = useState<CreatableCompanyType>(
+    forInstaller || !installersEnabled ? 'end_user' : initialType,
+  );
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [firstName, setFirstName] = useState('');
@@ -261,7 +269,7 @@ export default function NewCompanyDialog({ onClose, onCreated, initialType = 'en
                     doors before they sign in. The customer can revoke that access at any time.
                   </Hint>
                 </FullSpan>
-              ) : (
+              ) : showTypePicker && (
                 <FullSpan>
                   <TypeChoice>
                     <TypeOption $active={type === 'end_user'}>

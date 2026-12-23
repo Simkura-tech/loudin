@@ -12,7 +12,8 @@
     "db:migrate": "cd apps/api && npm run db:migrate",
     "db:seed": "cd apps/api && npm run db:seed",
     "db:reset": "cd apps/api && npm run db:reset",
-    "install:all": "cd apps/api && npm install && cd ../web && npm install"
+    "install:all": "cd apps/api && npm install && cd ../web && npm install",
+    "set-version": "node scripts/set-version.js"
   },
   "keywords": [
     "iot",

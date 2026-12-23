@@ -18,7 +18,8 @@ export type FeatureKey =
   | 'door_mode'
   | 'momentary_unlock'
   | 'provisioning'
-  | 'maintenance';
+  | 'maintenance'
+  | 'installers';
 
 export type FeatureFlags = Record<FeatureKey, boolean>;
 

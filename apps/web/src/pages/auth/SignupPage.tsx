@@ -352,11 +352,17 @@ export function SignupPage() {
   // config is loading; a fetch failure falls back to enabled (the backend
   // enforces the real policy — this only picks which card to render).
   const [signupsEnabled, setSignupsEnabled] = useState<boolean | null>(null);
+  // Whether the installer company type is offered. Off → the type picker is
+  // hidden and every signup is an "I own doors" (end_user) company.
+  const [installersEnabled, setInstallersEnabled] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     fetchPublicConfig().then((c) => {
-      if (!cancelled) setSignupsEnabled(c.signups_enabled);
+      if (cancelled) return;
+      setSignupsEnabled(c.signups_enabled);
+      setInstallersEnabled(c.installers_enabled);
+      if (!c.installers_enabled) setCompanyType('end_user');
     });
     return () => { cancelled = true; };
   }, []);
@@ -433,6 +439,7 @@ export function SignupPage() {
 
               {showForm && (
                 <Form onSubmit={handleSubmit}>
+                  {installersEnabled && (
                   <FullRow>
                     <TypeChoice role="radiogroup" aria-label="What kind of company is this?">
                       <TypeOption $active={!isInstaller}>
@@ -451,6 +458,7 @@ export function SignupPage() {
                       </TypeOption>
                     </TypeChoice>
                   </FullRow>
+                  )}
                   <Field>
                     <FieldLabel>First name</FieldLabel>
                     <Input

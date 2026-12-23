@@ -19,6 +19,8 @@ import { useEffect, useMemo, useState } from 'react';
 import styled from '@emotion/styled';
 import { IconCheck, IconChevronDown } from '@tabler/icons-react';
 import { useAuth } from '../../../contexts/AuthContext';
+import { useFeatures } from '../../../contexts/FeaturesContext';
+import { versionLabel } from '../../../version';
 import {
   NOTIFICATION_TOGGLES,
   workspaceApi,
@@ -415,6 +417,7 @@ function activeNotificationCount(prefs: NotificationPreferences): number {
 
 export function WorkspaceSettings() {
   const { user, refresh } = useAuth();
+  const { enabled: featureEnabled } = useFeatures();
   const isAdmin = user?.user_type_id === 1;
 
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
@@ -779,7 +782,7 @@ export function WorkspaceSettings() {
 
       {/* ── 6. Installer access (end-user admins) ───────────────── */}
       {/* Saves itself — a grant is an access decision, not a profile field. */}
-      {isAdmin && workspace.company_type === 'end_user' && (
+      {isAdmin && workspace.company_type === 'end_user' && featureEnabled('installers') && (
         <InstallerAccessDrawer readOnly={!!user?.impersonation} />
       )}
 
@@ -798,6 +801,14 @@ export function WorkspaceSettings() {
           Only Admins can edit workspace settings.
         </div>
       )}
+
+      <div style={{
+        marginTop: 24, paddingTop: 16, borderTop: '1px solid #e2e8f0',
+        fontSize: 12, color: '#94a3b8', display: 'flex', justifyContent: 'space-between',
+      }}>
+        <span>About</span>
+        <span style={{ fontVariantNumeric: 'tabular-nums' }}>{versionLabel}</span>
+      </div>
     </form>
   );
 }

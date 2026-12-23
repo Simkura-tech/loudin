@@ -9,6 +9,7 @@ const express = require('express');
 
 const { authenticate }        = require('../../middleware/core/auth');
 const { requirePlatformAdmin } = require('../../middleware/core/rbac');
+const { requireFeature }       = require('../../services/platform/featureFlags');
 const {
   list, get, create, listUsers, listDevices,
   suspend, reactivate, cancel,
@@ -35,11 +36,12 @@ router.get   ('/:id/simkura-key',    simkuraKey.admin.get);
 router.put   ('/:id/simkura-key',    simkuraKey.admin.put);
 router.delete('/:id/simkura-key',    simkuraKey.admin.remove);
 
-// Installer access (controllers/tenancy/installers.js → platform.*)
-router.get   ('/:id/installers',          installerAccess.listForCustomer);
-router.post  ('/:id/installers',          installerAccess.grant);
-router.delete('/:id/installers/:grantId', installerAccess.revoke);
-router.get   ('/:id/customers',           installerAccess.listForInstaller);
+// Installer access (controllers/tenancy/installers.js → platform.*). Gated by
+// the platform `installers` feature — off refuses these routes with 403.
+router.get   ('/:id/installers',          requireFeature('installers'), installerAccess.listForCustomer);
+router.post  ('/:id/installers',          requireFeature('installers'), installerAccess.grant);
+router.delete('/:id/installers/:grantId', requireFeature('installers'), installerAccess.revoke);
+router.get   ('/:id/customers',           requireFeature('installers'), installerAccess.listForInstaller);
 
 module.exports = router;
 

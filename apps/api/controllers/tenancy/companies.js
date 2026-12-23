@@ -11,6 +11,7 @@ const { recordAudit } = require('../../services/platform/audit');
 const events = require('../../integrations/events');
 const simkuraProvisioning = require('../../services/platform/simkuraProvisioning');
 const { provisionCompany, isProvisionError } = require('../../services/tenancy/provisioning');
+const { isEnabled: featureEnabled, disabledResponse } = require('../../services/platform/featureFlags');
 
 const ALLOWED_TYPES    = ['platform', 'end_user', 'installer'];
 const ALLOWED_STATUSES = ['active', 'inactive', 'suspended', 'canceled'];
@@ -185,6 +186,12 @@ async function create(req, res, next) {
       name, company_type, company_email,
       admin_email, admin_first_name, admin_last_name,
     } = req.body || {};
+
+    // The installer company type is gated by the platform `installers`
+    // feature; refuse provisioning one while it's off (customers unaffected).
+    if (company_type === 'installer' && !(await featureEnabled('installers'))) {
+      return disabledResponse(res, 'installers');
+    }
 
     const result = await provisionCompany({
       name,

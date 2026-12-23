@@ -11,6 +11,8 @@ import api from './api';
 
 export interface PublicConfig {
   signups_enabled: boolean;
+  /** Whether the signup page offers the installer company-type option. */
+  installers_enabled: boolean;
 }
 
 export const configApi = {
@@ -26,6 +28,6 @@ export async function fetchPublicConfig(): Promise<PublicConfig> {
   try {
     return await configApi.get();
   } catch {
-    return { signups_enabled: true };
+    return { signups_enabled: true, installers_enabled: true };
   }
 }

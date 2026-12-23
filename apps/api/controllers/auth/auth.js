@@ -24,6 +24,7 @@ const otp = require('../../services/auth/otp');
 const notifier = require('../../services/notifications/notifier');
 const { finalizeSignup } = require('../../services/auth/signup');
 const { signupsEnabled } = require('../../services/platform/instanceSettings');
+const { isEnabled: featureEnabled, disabledResponse } = require('../../services/platform/featureFlags');
 const legal = require('../../config/legal');
 const { recordAudit } = require('../../services/platform/audit');
 
@@ -125,6 +126,12 @@ async function register(req, res, next) {
     }
     if (!ALLOWED_SIGNUP_COMPANY_TYPES.includes(companyType)) {
       return badRequest(res, `companyType must be one of: ${ALLOWED_SIGNUP_COMPANY_TYPES.join(', ')}`);
+    }
+    // The installer company type is a platform-wide feature that can be turned
+    // off (Platform → Features). When off, refuse installer signups; customer
+    // (end_user) signup is unaffected.
+    if (companyType === 'installer' && !(await featureEnabled('installers'))) {
+      return disabledResponse(res, 'installers');
     }
     // The company name is optional for end-user self-signup — a blank field
     // still gets a company (the tenant), just with a derived placeholder name

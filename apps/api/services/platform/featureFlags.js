@@ -54,6 +54,11 @@ const FEATURES = Object.freeze([
     label: 'Maintenance actions',
     description: 'Reboot, Re-sync (wipe and re-push) and Clear device on the device page. The normal "Update device" push is always available.',
   },
+  {
+    key: 'installers',
+    label: 'Installer companies',
+    description: 'The installer company type: self-signup as an installer, the installer Customers page and service sessions, and granting installers access to a workspace. Off hides all of it, blocks new installer signups/grants, and ends any active installer service sessions.',
+  },
 ]);
 
 const BY_KEY = Object.fromEntries(FEATURES.map((f) => [f.key, f]));

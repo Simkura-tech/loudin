@@ -74,9 +74,12 @@ app.use(express.urlencoded({ extended: true }));
 // ── Health / debug endpoints ──────────────────────────────────────────────
 
 app.get('/health', (req, res) => {
+  const { version, gitSha } = require('./utils/version');
   res.status(200).json({
     status: 'ok',
     service: 'loudin-api',
+    version,
+    git_sha: gitSha,
     environment: process.env.NODE_ENV || 'development',
     timestamp: new Date().toISOString(),
   });
@@ -113,11 +116,17 @@ if (!isProduction) {
 app.get('/api/config', async (req, res) => {
   try {
     const { signupsEnabled } = require('./services/platform/instanceSettings');
-    res.json({ signups_enabled: await signupsEnabled() });
+    const { isEnabled } = require('./services/platform/featureFlags');
+    res.json({
+      signups_enabled:    await signupsEnabled(),
+      // Whether the signup page offers the "I install doors for others" option.
+      // The backend enforces it regardless; this only drives the type picker.
+      installers_enabled: await isEnabled('installers'),
+    });
   } catch (err) {
     // DB unreachable — report defaults rather than 500ing the login page.
     console.error('[config] falling back to defaults:', err.message);
-    res.json({ signups_enabled: true });
+    res.json({ signups_enabled: true, installers_enabled: true });
   }
 });
 

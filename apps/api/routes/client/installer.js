@@ -14,11 +14,13 @@ const express = require('express');
 
 const { authenticate } = require('../../middleware/core/auth');
 const { requireAdmin, requireCompanyType } = require('../../middleware/core/rbac');
+const { requireFeature } = require('../../services/platform/featureFlags');
 const { installer } = require('../../controllers/tenancy/installers');
 
 const router = express.Router();
 
 router.use(authenticate);
+router.use(requireFeature('installers'));
 router.use(requireCompanyType('installer'));
 
 router.get ('/customers',                    installer.customers);

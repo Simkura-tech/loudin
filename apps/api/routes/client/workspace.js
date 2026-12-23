@@ -9,6 +9,7 @@ const express = require('express');
 
 const { authenticate, denyImpersonation } = require('../../middleware/core/auth');
 const { requireAdmin } = require('../../middleware/core/rbac');
+const { requireFeature } = require('../../services/platform/featureFlags');
 const {
   get, update,
   scheduleCancel, undoScheduledCancel,
@@ -47,11 +48,12 @@ router.put   ('/simkura-key', requireAdmin, simkuraKey.put);
 router.delete('/simkura-key', requireAdmin, simkuraKey.remove);
 
 // Installer access — which installer companies may work in this workspace
-// (controllers/tenancy/installers.js → workspace.*).
-router.get   ('/installers',           requireAdmin, installerAccess.list);
-router.get   ('/installers/available', requireAdmin, denyImpersonation, installerAccess.available);
-router.post  ('/installers',           requireAdmin, denyImpersonation, installerAccess.grant);
-router.delete('/installers/:grantId',  requireAdmin, denyImpersonation, installerAccess.revoke);
+// (controllers/tenancy/installers.js → workspace.*). Gated by the platform
+// `installers` feature: off hides the UI and refuses these routes.
+router.get   ('/installers',           requireAdmin, requireFeature('installers'), installerAccess.list);
+router.get   ('/installers/available', requireAdmin, requireFeature('installers'), denyImpersonation, installerAccess.available);
+router.post  ('/installers',           requireAdmin, requireFeature('installers'), denyImpersonation, installerAccess.grant);
+router.delete('/installers/:grantId',  requireAdmin, requireFeature('installers'), denyImpersonation, installerAccess.revoke);
 
 module.exports = router;
 

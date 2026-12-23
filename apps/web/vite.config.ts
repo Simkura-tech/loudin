@@ -1,9 +1,29 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { readFileSync } from 'fs';
+import { execSync } from 'child_process';
+
+// Build-time app identity, baked into the bundle. version comes from
+// package.json (kept in sync with the API on release); the git SHA is set by
+// the deploy script (GIT_SHA) or read from the local checkout, falling back
+// to 'unknown'. Both are exposed via src/version.ts.
+const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'));
+function gitSha(): string {
+  if (process.env.GIT_SHA) return process.env.GIT_SHA.trim();
+  try {
+    return execSync('git rev-parse --short HEAD', { cwd: __dirname }).toString().trim();
+  } catch {
+    return 'unknown';
+  }
+}
 
 // https://vitejs.dev/config/
 export default defineConfig({
+  define: {
+    'import.meta.env.VITE_APP_VERSION': JSON.stringify(pkg.version),
+    'import.meta.env.VITE_GIT_SHA': JSON.stringify(gitSha()),
+  },
   plugins: [
     react({
       jsxImportSource: '@emotion/react',

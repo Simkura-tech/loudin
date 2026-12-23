@@ -14,6 +14,7 @@ const { getAuthToken, setAuthCookie, clearAuthCookie } = require('../../utils/au
 const { runAuthGates } = require('../../extensions');
 const { query } = require('../../database/db');
 const installers = require('../../services/tenancy/installers');
+const { isEnabled: featureEnabled } = require('../../services/platform/featureFlags');
 const { liveUser } = require('../../services/auth/members');
 
 function attachUser(decoded, req) {
@@ -58,7 +59,11 @@ function attachUser(decoded, req) {
 async function enforceServiceSession(req, res) {
   const imp = req.impersonation;
   if (!imp || imp.impersonator_company_type !== 'installer') return true;
-  if (await installers.hasActiveGrant(imp.impersonator_company_id, req.user.company_id)) return true;
+  // Turning the platform `installers` feature off is a hard kill switch: it
+  // ends live installer service sessions immediately, not just new ones. The
+  // caller is dropped back to their home workspace exactly as on a revoke.
+  if ((await featureEnabled('installers'))
+      && await installers.hasActiveGrant(imp.impersonator_company_id, req.user.company_id)) return true;
 
   const { rows: [u] } = await query(
     `SELECT u.id, u.email, u.user_type_id, u.company_id, c.company_type

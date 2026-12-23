@@ -15,6 +15,7 @@ import styled from '@emotion/styled';
 import { IconBuilding, IconChevronDown, IconTool, IconTrash } from '@tabler/icons-react';
 import { companiesApi, type Company } from '../../services/platform/companies';
 import type { InstallerGrant } from '../../services/tenancy/installers';
+import { useFeatures } from '../../contexts/FeaturesContext';
 
 const Drawer = styled.details`
   background: ${({ theme }) => theme.colors.background.primary};
@@ -115,6 +116,8 @@ function fmtDate(iso: string): string {
 }
 
 export default function CompanyInstallerAccess({ company }: { company: Company }) {
+  const { enabled } = useFeatures();
+  const installersFeature = enabled('installers');
   const isInstaller = company.company_type === 'installer';
   const [grants, setGrants] = useState<InstallerGrant[] | null>(null);
   const [installers, setInstallers] = useState<Company[]>([]);
@@ -123,6 +126,7 @@ export default function CompanyInstallerAccess({ company }: { company: Company }
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    if (!installersFeature) return; // feature off → panel hidden, don't fetch
     try {
       if (isInstaller) {
         setGrants(await companiesApi.customers(company.id));
@@ -138,11 +142,13 @@ export default function CompanyInstallerAccess({ company }: { company: Company }
       setError(err instanceof Error ? err.message : 'Could not load installer access');
       setGrants([]);
     }
-  }, [company.id, isInstaller]);
+  }, [company.id, isInstaller, installersFeature]);
 
   useEffect(() => { void load(); }, [load]);
 
   if (company.company_type === 'platform') return null;
+  // Installer company type turned off platform-wide → hide the relationship.
+  if (!installersFeature) return null;
 
   const grantedIds = new Set((grants ?? []).map((g) => g.installer.id));
   const choices = installers.filter((i) => !grantedIds.has(i.id));

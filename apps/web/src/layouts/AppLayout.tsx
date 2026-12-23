@@ -26,6 +26,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { workspaceApi } from '../services/tenancy/workspace';
 import { auth } from '../services/auth/auth';
 import { branding } from '../branding';
+import { versionLabel } from '../version';
 import { extensions } from '../extensions';
 import type { ExtensionNavItem } from '../extensions/types';
 
@@ -61,6 +62,15 @@ const Sidebar = styled.aside`
     border-right: none;
     border-bottom: 1px solid ${({ theme }) => theme.colors.border.light};
   }
+`;
+
+const VersionLine = styled.div`
+  margin-top: 8px;
+  padding: 0 4px;
+  font-size: 11px;
+  color: ${({ theme }) => theme.colors.text.tertiary};
+  font-variant-numeric: tabular-nums;
+  user-select: text;
 `;
 
 const Brand = styled(Link)`
@@ -683,6 +693,8 @@ export function AppLayout() {
             <IconChevronDown size={14} className="chev" />
           </UserButton>
         </UserMenuWrap>
+
+        <VersionLine title="Application version · build">{versionLabel}</VersionLine>
       </Sidebar>
 
       <Main>
